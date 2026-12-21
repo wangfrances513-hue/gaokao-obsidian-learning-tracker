@@ -19,11 +19,11 @@ import {
     gaokaoImageBytesEqual,
     GaokaoImageSubject,
     isCanonicalGaokaoImagePath,
-    PreparedGaokaoImageEvidence,
     prepareGaokaoImageEvidence,
     revalidatePreparedGaokaoImageEvidence,
     rollbackGaokaoImageAttachment,
 } from "src/gaokao/image-evidence";
+import { buildCaptureNote, confirmCapture, GaokaoImageCapturePlan } from "src/gaokao/capture-plan";
 import { findCapture } from "src/gaokao/intake-identity";
 import { LearningEventType, ReviewRating } from "src/gaokao/learning-event";
 import { paperSurface, reportPaperResult } from "src/gaokao/practice-surface";
@@ -34,7 +34,6 @@ import { GaokaoEntity, GaokaoSubject } from "src/gaokao/schema";
 import type { TodayPlanItem } from "src/gaokao/today-planner";
 import {
     buildGaokaoNote,
-    createGaokaoImageBodyEvidence,
     GaokaoNoteTemplateId,
     generateGaokaoId,
     getGaokaoNoteTemplate,
@@ -69,35 +68,6 @@ interface GaokaoResolvedImageKnowledgePoint {
     readonly id: string;
     readonly path: string;
     readonly subject: GaokaoImageSubject;
-}
-
-interface GaokaoImageCapturePlan {
-    readonly image: PreparedGaokaoImageEvidence;
-    readonly images: readonly PreparedGaokaoImageEvidence[];
-    readonly position: string;
-    readonly activate: boolean;
-    readonly reuse: boolean;
-    readonly subject: GaokaoImageSubject;
-    readonly title: string;
-    readonly knowledgeId: string;
-    readonly knowledgePath: string;
-    readonly templateId: GaokaoNoteTemplateId;
-    readonly folder: string;
-    readonly reviewTag: string;
-    readonly gaokaoId: string;
-    readonly notePath: string;
-    readonly frontmatter: Readonly<Record<string, unknown>>;
-    readonly noteContent: string;
-}
-
-function freezeFrontmatter(
-    frontmatter: Record<string, unknown>,
-): Readonly<Record<string, unknown>> {
-    const frozen: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(frontmatter)) {
-        frozen[key] = Array.isArray(value) ? Object.freeze([...value]) : value;
-    }
-    return Object.freeze(frozen);
 }
 
 function messageFromError(error: unknown, fallback: string): string {
@@ -242,73 +212,18 @@ export class GaokaoWorkflowManager {
         const reviewTag = this.getDefaultReviewTag();
         const requestedNotePath = `${template.defaultFolder}/${title}.md`;
         const notePath = existing?.file.path ?? this.findAvailableNotePath(requestedNotePath);
-        const generated = buildGaokaoNote({
-            roundFlow: true,
-            templateId: template.id,
-            gaokaoId,
-            title,
-            folder: template.defaultFolder,
-            source: "image_capture",
-            knowledgeIds: knowledge === null ? [] : [knowledge.id],
-            reviewTag,
-            activate: draft.activate === true,
-            position,
-            additionalEvidence: images.slice(1).map(i => createGaokaoImageBodyEvidence(i.attachmentPath, i.sha256)),
-            bodyEvidence: createGaokaoImageBodyEvidence(image.attachmentPath, image.sha256),
-        });
+        const input = {
+            image, images: Object.freeze(images), position, activate: draft.activate === true,
+            subject: draft.subject, title, knowledgeId: knowledge?.id ?? "",
+            knowledgePath: knowledge?.path ?? "", templateId: template.id,
+            folder: template.defaultFolder, reviewTag, gaokaoId, notePath,
+        };
+        const generated = buildCaptureNote(input);
         if (generated.path !== requestedNotePath) {
             throw new Error("既有模板生成的笔记路径与已验证的计划路径不一致。");
         }
         this.assertFolderCanBeEnsured(notePath.slice(0, notePath.lastIndexOf("/")));
-        const plan: GaokaoImageCapturePlan = Object.freeze({
-            image,
-            images: Object.freeze(images),
-            position,
-            activate: draft.activate === true,
-            reuse: !!existing,
-            subject: draft.subject,
-            title,
-            knowledgeId: knowledge?.id ?? "",
-            knowledgePath: knowledge?.path ?? "",
-            templateId: template.id,
-            folder: template.defaultFolder,
-            reviewTag,
-            gaokaoId,
-            notePath,
-            frontmatter: freezeFrontmatter(existing?.meta ?? generated.frontmatter),
-            noteContent: existing?.content ?? generated.content,
-        });
-        return Object.freeze({
-            confirmation: Object.freeze({
-                summary: Object.freeze([
-                    (existing ? "复用原 ID，保留原学习状态 " : plan.activate ? "新建并加入学习 " : "只收录，不加入复习 ") + gaokaoId,
-                    "题名 " + title + (position ? " · " + position : ""),
-                    ...images.slice(1).map(i => (i.disposition === "reused_existing" ? "复用 " : "新建 ") +
-                        i.attachmentPath + " · " + i.byteLength + " 字节"),
-                    ...images.slice(1).flatMap(i => i.duplicateRisk.sourceHintWarnings),
-                ]),
-                subject: plan.subject,
-                templateId: template.id,
-                templateLabel: template.label,
-                entityType: template.entityType,
-                folder: template.defaultFolder,
-                knowledgeId: plan.knowledgeId,
-                knowledgePath: plan.knowledgePath,
-                attachmentDisposition: plan.image.disposition,
-                attachmentPath: plan.image.attachmentPath,
-                notePath: plan.notePath,
-                sha256: plan.image.sha256,
-                byteLength: plan.image.byteLength,
-                canonicalKind: plan.image.kind,
-                capturedYear: plan.image.capturedYear,
-                capturedMonth: plan.image.capturedMonth,
-                duplicateRisk: Object.freeze({
-                    exactMatchPaths: Object.freeze([...plan.image.duplicateRisk.exactMatchPaths]),
-                }),
-                sourceHintWarnings: plan.image.duplicateRisk.sourceHintWarnings,
-            }),
-            plan,
-        });
+        return confirmCapture(input, template, generated, existing);
     }
 
     private async commitImageEvidenceCapture(plan: GaokaoImageCapturePlan): Promise<void> {
@@ -352,22 +267,11 @@ export class GaokaoWorkflowManager {
         }
         if (paths.length) throw new Error("已确认 gaokao_id 现已存在。");
         this.assertFolderCanBeEnsured(plan.notePath.slice(0, plan.notePath.lastIndexOf("/")));
-        const rebuilt = buildGaokaoNote({
-            roundFlow: true,
+        // Rebuild from the revalidated identity. Never trust the stored preview alone.
+        const rebuilt = buildCaptureNote({
+            ...plan,
             templateId: template.id,
-            gaokaoId: plan.gaokaoId,
-            title: plan.title,
-            folder: plan.folder,
-            source: "image_capture",
-            knowledgeIds: knowledge === null ? [] : [knowledge.id],
-            reviewTag: plan.reviewTag,
-            activate: plan.activate,
-            position: plan.position,
-            additionalEvidence: plan.images.slice(1).map(i => createGaokaoImageBodyEvidence(i.attachmentPath, i.sha256)),
-            bodyEvidence: createGaokaoImageBodyEvidence(
-                plan.image.attachmentPath,
-                plan.image.sha256,
-            ),
+            knowledgeId: knowledge?.id ?? "",
         });
         if (
             rebuilt.content !== plan.noteContent ||

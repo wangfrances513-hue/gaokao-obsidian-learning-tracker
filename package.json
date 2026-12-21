@@ -1,7 +1,7 @@
 {
     "name": "obsidian-spaced-repetition",
-    "version": "0.1.0-rc.1-gaokao.2",
-    "description": "Fight the forgetting curve by reviewing flashcards & entire notes.",
+    "version": "0.1.0-rc.1-gaokao.3",
+    "description": "Capture source material and review six GAOKAO subjects in Obsidian with Today, five review rounds and a native reader.",
     "main": "main.js",
     "scripts": {
         "build": "pnpm install && tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",

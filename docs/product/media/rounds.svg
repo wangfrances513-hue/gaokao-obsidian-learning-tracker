@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 330" role="img" aria-labelledby="title desc">
+<title id="title">Five review rounds</title>
+<desc id="desc">Confirm the source, attempt the prompt, recall from cues, transfer to another task, and verify. Good or Easy at R2 or R3 goes to R5. Future reviews stay at R5.</desc>
+<rect width="1120" height="330" rx="20" fill="#F0F6F4"/>
+<g font-family="Arial,Helvetica,sans-serif" text-anchor="middle">
+<path d="M114 133H1006" stroke="#659A91" stroke-width="4"/>
+<path d="M560 102V61M337 102V61H1006V102" stroke="#42609B" fill="none" stroke-dasharray="6 5" stroke-width="2.5"/>
+<path d="M998 92L1006 103L1014 92" stroke="#42609B" stroke-width="3" fill="none"/>
+<text x="674" y="41" font-size="21" font-weight="bold" fill="#324C80">Good or Easy at R2 or R3</text>
+<g fill="#195F55"><circle cx="114" cy="133" r="33"/><circle cx="337" cy="133" r="33"/><circle cx="560" cy="133" r="33"/><circle cx="783" cy="133" r="33"/><circle cx="1006" cy="133" r="33" fill="#243F6B"/></g>
+<g font-weight="bold" font-size="24" fill="white"><text x="114" y="141">R1</text><text x="337" y="141">R2</text><text x="560" y="141">R3</text><text x="783" y="141">R4</text><text x="1006" y="141">R5</text></g>
+<g fill="#163439" font-size="27" font-weight="bold"><text x="114" y="206">Confirm</text><text x="337" y="206">Attempt</text><text x="560" y="206">Recall</text><text x="783" y="206">Transfer</text><text x="1006" y="206">Verify</text></g>
+<g fill="#36575B" font-size="20"><text x="114" y="236">Check the source</text><text x="337" y="236">Prompt only</text><text x="560" y="236">3–5 short cues</text><text x="783" y="236">A different task</text><text x="1006" y="236">Check the result</text></g>
+<text x="560" y="298" font-size="19" fill="#324C80">Ratings are optional. Later verification stays at R5.</text></g></svg>

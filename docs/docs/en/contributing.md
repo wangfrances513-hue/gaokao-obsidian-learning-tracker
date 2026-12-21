@@ -1,4 +1,10 @@
-# Contributing
+# Contributing to GAOKAO Learning Tracker
+
+Read the [build and test guide](../../product/development.md). Report fork-specific issues in [this repository](https://github.com/wangfrances513-hue/gaokao-obsidian-learning-tracker/issues). Include synthetic reproduction steps and remove private data. Do not include personal vaults or histories.
+
+## Upstream contribution notes
+
+The following guidance applies to contributions to the original project.
 
 First off, thanks for wanting to contribute to the Spaced Repetition plugin!
 
@@ -92,20 +98,8 @@ Please note that:
 
 1. Make your changes.
 2. Run `pnpm dev` to watch for changes & rebuild the plugin automatically.
-3.
-4. You could create symbolic links between the build files and the Obsidian vault, example:
-
-    ```bash
-    # remove existing files in the Obsidian vault
-    rm ~/notes/.obsidian/plugins/obsidian-spaced-repetition/main.js ~/notes/.obsidian/plugins/obsidian-spaced-repetition/manifest.json ~/notes/.obsidian/plugins/obsidian-spaced-repetition/styles.css
-    # use absolute paths
-    ln -s /home/stephen/obsidian-spaced-repetition/build/main.js /home/stephen/notes/.obsidian/plugins/obsidian-spaced-repetition
-    ln -s /home/stephen/obsidian-spaced-repetition/manifest.json /home/stephen/notes/.obsidian/plugins/obsidian-spaced-repetition
-    ln -s /home/stephen/obsidian-spaced-repetition/styles.css /home/stephen/notes/.obsidian/plugins/obsidian-spaced-repetition
-    ```
-
-    - This can be coupled with the [Hot Reload plugin](https://github.com/pjeby/hot-reload)
-
+3. Open a disposable test vault. Keep your personal vault and review history separate.
+4. Copy the build files into a fresh plugin directory in the test vault. Follow the [development guide](../../product/development.md) for the fork.
 5. Document the "user-facing" changes e.g. new feature, UI change, etc.
 6. If your "business logic" is properly decoupled from Obsidian APIs, write some unit tests.
     - This project uses [jest](https://jestjs.io/), tests are stored in `tests/`.

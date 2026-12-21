@@ -1,4 +1,9 @@
-### Changelog
+# GAOKAO Learning Tracker changes
+
+- [0.1.0-rc.1-gaokao.3](../releases/0.1.0-rc.1-gaokao.3.md) adds the native Reader, independent review surfaces, snapshot indexing and safer intake.
+- [0.1.0-rc.1-gaokao.2](../releases/0.1.0-rc.1-gaokao.2.md) aligned the five-round workflow and examples.
+
+## Inherited upstream history
 
 All notable changes to this project will be documented in this file. Dates are displayed in UTC.
 

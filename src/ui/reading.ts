@@ -12,6 +12,7 @@ import {
 import type { DataManager } from "../data/data-manager";
 import { GAOKAO_SUBJECTS } from "../gaokao/schema";
 import { classify, readerRefs, labels, header, Link } from "./structure";
+import { navigationRows, selectRows } from "./reader-navigation";
 import { openPage, sourceLeaf } from "./source-page";
 import "./reading.css";
 
@@ -75,7 +76,7 @@ function exact(app: Plugin["app"], link: Link) {
 // Verify the live function bodies separately from the release's four methods.
 export function readerCode() {
     return (
-        [reading, Reader, classify, header, readerRefs, exact, digest, blocked, button, openPage, sourceLeaf]
+        [reading, Reader, classify, header, readerRefs, navigationRows, selectRows, exact, digest, blocked, button, openPage, sourceLeaf]
             .map((f) => Function.prototype.toString.call(f))
             .join("\n") +
         "\n" +
@@ -511,60 +512,7 @@ class Reader extends ItemView {
                             !s.startsWith("|"),
                     );
                 if (intro && intro.length < 310) line(intro);
-                type Row = {
-                    group: string;
-                    code: string;
-                    context: string;
-                    ref: Link;
-                    other?: Link;
-                    additional?: Link[];
-                    raw: string;
-                };
-                let section = "",
-                    chapter = "";
-                const rows: Row[] = [];
-                for (const raw of text.split("\n")) {
-                    if (/^##+ /.test(raw)) {
-                        section = raw.replace(/^#+ /, "");
-                        chapter = "";
-                    }
-                    if (/^第[一二三四五六七八九十百\d]+章[^[]*[:：]$/.test(raw))
-                        chapter = raw.slice(0, -1);
-                    const list = readerRefs(raw);
-                    if (!list.length) continue;
-                    const code = raw.startsWith("|") ? raw.split("|")[1].trim() : "";
-                    const context =
-                        raw
-                            .split("[[")[0]
-                            .replace(/^[\s\-*>!|]+/, "")
-                            .replace(/[|*\\]/g, " ")
-                            .trim() ||
-                        raw
-                            .split("]]")
-                            .pop()
-                            ?.match(/电子\s*\d+页/)?.[0] ||
-                        "";
-                    const pdf = list.find((x) => x.to.includes(".pdf#page="));
-                    const group = chapter || section || "原文";
-                    if (dense && code && pdf) {
-                        const other = list.find((x) => x.path.endsWith(".md"));
-                        rows.push({
-                            group,
-                            code,
-                            context,
-                            ref: pdf,
-                            other,
-                            raw,
-                            additional: list.filter(
-                                (x) => x !== pdf && x.to.includes(".pdf#page="),
-                            ),
-                        });
-                        for (const x of list.filter(
-                            (x) => x !== pdf && x !== other && !x.to.includes(".pdf#page="),
-                        ))
-                            rows.push({ group, code, context, ref: x, raw });
-                    } else for (const ref of list) rows.push({ group, code, context, ref, raw });
-                }
+                const rows = navigationRows(text, dense);
                 // All rows stay searchable, including repeated occurrences and unresolved targets.
                 const available = (x: Link) => !!exact(this.app, x);
                 const usable = rows.filter(
@@ -590,22 +538,7 @@ class Reader extends ItemView {
                     const q = search.value.trim().replace(/^第(\d+)讲$/, "$1");
                     pos.q = search.value;
                     pos.n = n;
-                    const filtered = rows.filter(
-                        (r) =>
-                            !q ||
-                            (dense && /^[\dA-Z.]+$/i.test(q)
-                                ? r.code === q
-                                : [r.raw, r.group].join(" ").includes(q)),
-                    );
-                    const selected =
-                        dense || q
-                            ? filtered
-                            : [
-                                  ...sorted,
-                                  ...rows.filter(
-                                      (r) => !available(r.ref) && !(r.other && available(r.other)),
-                                  ),
-                              ];
+                    const selected = selectRows(rows, dense, q, sorted, available);
                     const slice = selected.slice(n, n + 25);
                     count.setText(
                         "局部导航 · " +

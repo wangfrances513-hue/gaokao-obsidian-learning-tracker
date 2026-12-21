@@ -1,0 +1,42 @@
+{
+  "version": "0.1.0-rc.1-gaokao.3",
+  "tag": "v0.1.0-rc.1-gaokao.3",
+  "files": [
+    {
+      "name": "main.js",
+      "bytes": 1796747,
+      "sha256": "779cc3e52df07f78dc0e7d948e983686939c6926ba6f051dc0e34ebd8387abb4"
+    },
+    {
+      "name": "manifest.json",
+      "bytes": 544,
+      "sha256": "4a43d175d913887e9dfd5e269a9f9cae6210546950ed1c414af49b1562d41164"
+    },
+    {
+      "name": "styles.css",
+      "bytes": 45174,
+      "sha256": "cbd1712aff232060cf048d5d0cf56c3e176e2e91d7a759bddd0978407603bca5"
+    }
+  ],
+  "archive": {
+    "name": "gaokao-obsidian-learning-tracker-v0.1.0-rc.1-gaokao.3.zip",
+    "bytes": 391756,
+    "sha256": "e19f8ccd88f129f37a56c1bf1aba6a273d3cc7d8a476514cd1a507325891180d"
+  },
+  "validation": {
+    "typecheckExitCode": 0,
+    "productionBuildExitCode": 0,
+    "jestSuites": 69,
+    "jestTestsPassed": 854,
+    "jestTestsFailed": 0,
+    "exampleNotes": 12,
+    "protectedExampleChecks": 24,
+    "host": "Obsidian 1.15.1 on macOS, isolated synthetic vault",
+    "checks": [
+      "reader",
+      "course search",
+      "today",
+      "image intake and retries"
+    ]
+  }
+}
