@@ -5,7 +5,7 @@ import { App, Modal, Setting } from "obsidian";
 
 import { GaokaoFeedback, parseCustomDuration, QUICK_DURATIONS } from "src/gaokao/feedback";
 import { LearningEvent, LearningEventType, MistakeType, ReviewRating } from "src/gaokao/learning-event";
-import { RoundCompletionInput, RoundState, completionIssue } from "src/gaokao/review-flow";
+import { completionIssue,RoundCompletionInput, RoundState } from "src/gaokao/review-flow";
 import { GAOKAO_SUBJECTS, GaokaoSubject } from "src/gaokao/schema";
 import {
     GAOKAO_NOTE_TEMPLATES,
@@ -84,7 +84,8 @@ export class GaokaoRoundResultModal extends Modal {
             presentationConfirmed: options.state.round === "R2" || options.state.round === "R3" };
         this.modalEl.addClass("gaokao-workflow-modal");
         this.setTitle(`${options.state.round}｜完成本轮`);
-        this.contentEl.createEl("p", { text: `${options.title} · ${options.subject}\n${options.entityId}` });
+        if (options.state.round !== "R2" && options.state.round !== "R3")
+            this.contentEl.createEl("p", { text: `${options.title} · ${options.subject}\n${options.entityId}` });
         this.contentEl.createEl("p", { text: "完成表示记录真实行动；无评分不表示答对，进入 R5 不表示通过考试。提交前取消或关闭不记录；提交后请等待核对结果。" });
         this.confirm("已完成本轮真实行动（真实失败也可记录）", "actionConfirmed");
         if (options.state.round === "R1") {
@@ -470,6 +471,9 @@ export class GaokaoNoteCreationModal extends Modal {
                 });
         }
 
+        const activate = new Setting(this.contentEl).setName("加入学习与复习")
+            .setDesc("默认只收录资料。").controlEl.createEl("input");
+        activate.type = "checkbox";
         const submitSetting = new Setting(this.contentEl).addButton((button) =>
             button
                 .setButtonText("创建并打开")
@@ -487,6 +491,7 @@ export class GaokaoNoteCreationModal extends Modal {
                             source: this.source,
                             knowledgeIds: this.knowledgeId.length === 0 ? [] : [this.knowledgeId],
                             reviewTag: this.options.reviewTag,
+                            activate: activate.checked,
                         });
                         this.close();
                     } catch (error: unknown) {

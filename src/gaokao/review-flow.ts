@@ -1,7 +1,7 @@
 /* eslint-disable camelcase -- Persisted event field names follow the v0.2 contract. */
 
 import {
-    isRoundEvidence, isRoundScheduleReceipt, LearningEvent, LearningEventType,
+    getLearningEventHistory, isRoundEvidence, isRoundScheduleReceipt, LearningEvent, LearningEventType,
     ReviewRating, RoundEvidence, RoundScheduleReceipt, validateLearningEventInput,
 } from "src/gaokao/learning-event";
 import { ReviewResponse } from "src/scheduling/algorithms/base/repetition-item";
@@ -40,6 +40,7 @@ export interface RoundCompletionInput {
     expectedPath?: string;
     expectedSubject?: string;
     expectedSourceText?: string;
+    expectedSchedule?: RoundScheduleReceipt | null;
     userRating?: ReviewRating;
     evidence?: RoundEvidence;
     durationMinutes?: number;
@@ -89,17 +90,64 @@ export function sameRoundData(left: unknown, right: unknown): boolean {
     return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
 }
 
+interface EventLookup {
+    byId: ReadonlyMap<string, LearningEvent>;
+    duplicate: boolean;
+    counts?: ReadonlyMap<string, number>;
+}
+
+/** Use only during the final synchronous pass of one Today snapshot. */
+export function createTodayEventReader(events: readonly LearningEvent[], version = 2) {
+    const byId = new Map<string, LearningEvent>();
+    const buckets = new Map<string, { history: LearningEvent[]; counts: Map<string, number> }>();
+    let duplicate = false;
+    for (const event of events) {
+        if (byId.has(event.event_id)) duplicate = true;
+        byId.set(event.event_id, event);
+        let bucket = buckets.get(event.entity_id);
+        if (!bucket) {
+            bucket = { history: [], counts: new Map() };
+            buckets.set(event.entity_id, bucket);
+        }
+        bucket.history.push(event);
+        // Include ordinary and later activities, just like the full-history check.
+        if (isRoundEvidence(event.evidence)) {
+            const key = evidenceKey(event.evidence);
+            bucket.counts.set(key, 1 + (bucket.counts.get(key) ?? 0));
+        }
+    }
+    return (id: string) => {
+        const bucket = buckets.get(id);
+        const history = bucket?.history ?? [];
+        return {
+            flow: resolveFlow(history, id, version, { byId, duplicate, counts: bucket?.counts }),
+            events: getLearningEventHistory(history, id),
+        };
+    };
+}
+
 export function deriveRoundState(
     events: readonly LearningEvent[], entityId: string, version: number = 2,
+): RoundStateResult {
+    return resolveFlow(events, entityId, version);
+}
+
+function resolveFlow(
+    events: readonly LearningEvent[], entityId: string, version: number, index?: EventLookup,
 ): RoundStateResult {
     const fail = (issue: string): RoundStateResult => ({ ok: false, issue });
     if (version !== 1 && version !== 2) return fail("不识别的 GAOKAO 数据版本。");
     const flow = events.filter((event) => event.entity_id === entityId && hasCycleRef(event));
     if (flow.length && version !== 2) return fail("旧版本中存在未识别的流程上下文。");
-    const allIds = new Map<string, LearningEvent>();
-    for (const event of events) {
-        if (allIds.has(event.event_id)) return fail("事件 ID 重复，流程已停止。");
-        allIds.set(event.event_id, event);
+    if (index?.duplicate) return fail("事件 ID 重复，流程已停止。");
+    let allIds = index?.byId;
+    if (!allIds) {
+        const ids = new Map<string, LearningEvent>();
+        for (const event of events) {
+            if (ids.has(event.event_id)) return fail("事件 ID 重复，流程已停止。");
+            ids.set(event.event_id, event);
+        }
+        allIds = ids;
     }
     if (flow.length === 0) return { ok: true, state: { round: "R1", cycleRef: null, tail: null } };
     const roots = flow.filter((event) => event.cycle_ref === null);
@@ -127,8 +175,13 @@ export function deriveRoundState(
         if (current.event_type !== ROUND_EVENT_TYPE[round]) return fail("事件类型与当前行动不符。");
         if (tail && Date.parse(current.timestamp) < Date.parse(tail.timestamp)) return fail("流程时间顺序不明确。");
         if (round === "R4" || round === "R5") {
-            const issue = evidenceIssue(current.evidence, round, tail, current.timestamp,
-                events.filter((event) => event.entity_id === entityId && event.event_id !== current?.event_id));
+            const { evidence, timestamp, event_id: currentId } = current;
+            // checkEvidence validates this activity before testing multiplicity.
+            // Global ID uniqueness guarantees exactly one self contribution.
+            const issue = index
+                ? checkEvidence(evidence, round, tail, timestamp, (key) => (index.counts?.get(key) ?? 0) > 1)
+                : evidenceIssue(evidence, round, tail, timestamp,
+                    events.filter((event) => event.entity_id === entityId && event.event_id !== currentId));
             if (issue) return fail(issue);
         } else if (current.evidence !== undefined) return fail("R1–R3 不接受现实训练替代证据。");
         if (current.duration_minutes !== undefined &&
@@ -150,6 +203,14 @@ export function evidenceIssue(
     evidence: RoundEvidence | undefined, round: ReviewRound, tail: LearningEvent | null,
     timestamp: string, history: readonly LearningEvent[],
 ): string | null {
+    return checkEvidence(evidence, round, tail, timestamp, (key) =>
+        history.some((event) => isRoundEvidence(event.evidence) && evidenceKey(event.evidence) === key));
+}
+
+function checkEvidence(
+    evidence: RoundEvidence | undefined, round: ReviewRound, tail: LearningEvent | null,
+    timestamp: string, repeated: (key: string) => boolean,
+): string | null {
     if (!isRoundEvidence(evidence) || !tail) return "缺少真实题/卷、作答位置或明确发生时间。";
     const occurred = Date.parse(evidence.performed_at);
     if (occurred <= Date.parse(tail.timestamp) || occurred > Date.parse(timestamp)) {
@@ -157,7 +218,7 @@ export function evidenceIssue(
     }
     if (round === "R4" && evidence.mode !== undefined) return "R4 不保存考试模式。";
     if (round === "R5" && !evidence.mode) return "R5 必须如实选择 Mixed 或 Isolated。";
-    if (history.some((event) => isRoundEvidence(event.evidence) && evidenceKey(event.evidence) === evidenceKey(evidence))) {
+    if (repeated(evidenceKey(evidence))) {
         return "该现实活动已有记录，不能再次抵扣或跨轮使用。";
     }
     return null;

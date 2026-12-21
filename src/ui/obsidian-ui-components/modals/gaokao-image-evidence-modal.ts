@@ -19,6 +19,9 @@ export interface GaokaoImageEvidenceKnowledgeChoice {
 
 export interface GaokaoImageEvidenceDraft {
     readonly file: File;
+    readonly additionalFiles?: readonly File[];
+    readonly position?: string;
+    readonly activate?: boolean;
     readonly subject: GaokaoImageSubject;
     readonly templateId: GaokaoNoteTemplateId;
     readonly title: string;
@@ -26,6 +29,7 @@ export interface GaokaoImageEvidenceDraft {
 }
 
 export interface GaokaoImageEvidenceConfirmation {
+    readonly summary?: readonly string[];
     readonly subject: GaokaoImageSubject;
     readonly templateId: GaokaoNoteTemplateId;
     readonly templateLabel: string;
@@ -108,7 +112,7 @@ export class GaokaoImageEvidenceModal<TPlan> extends Modal {
         this.setTitle("捕获 GAOKAO 图片证据");
         this.contentEl.createDiv({
             cls: "gaokao-workflow-help",
-            text: "仅接收一张本地 JPEG 或 PNG。MIME 与文件名只是提示，字节签名才是依据。",
+            text: "同一题的多张 JPEG 或 PNG 可一起选择。同图多题可分别指定题名或题位。MIME 与文件名只是提示，字节签名才是依据。",
         });
         this.contentEl.createDiv({
             cls: "gaokao-workflow-help",
@@ -117,18 +121,20 @@ export class GaokaoImageEvidenceModal<TPlan> extends Modal {
 
         const fileSetting = new Setting(this.contentEl)
             .setName("本地图片")
-            .setDesc("最大 26,214,400 字节。");
+            .setDesc("单张最大 26,214,400 字节。");
         const input = fileSetting.controlEl.createEl("input");
         input.type = "file";
         input.accept = ".jpg,.jpeg,.png,image/jpeg,image/png";
-        input.multiple = false;
+        input.multiple = true;
+        let extra: File[] = [];
         input.addEventListener("change", () => {
             const files = input.files;
-            this.selectedFile = files !== null && files.length === 1 ? files[0] : null;
+            this.selectedFile = files !== null && files.length > 0 ? files[0] : null;
+            extra = Array.from(files ?? []).slice(1);
             fileSetting.setDesc(
                 this.selectedFile === null
-                    ? "请选择且仅选择一个本地文件。"
-                    : `${this.selectedFile.name}｜${this.selectedFile.size} 字节`,
+                    ? "请选择本地图片。"
+                    : `${this.selectedFile.name}（另有${extra.length} 张）｜${this.selectedFile.size} 字节`,
             );
         });
 
@@ -225,7 +231,14 @@ export class GaokaoImageEvidenceModal<TPlan> extends Modal {
                 .setValue(this.title)
                 .onChange((value) => (this.title = value)),
         );
+        let position = "";
+        new Setting(this.contentEl).setName("题目定位（可选）")
+            .setDesc("同名题可注明来源、版本、题号、小问或不同条件。")
+            .addText(field => field.onChange(value => { position = value; }));
         this.contentEl.appendChild(knowledgeSetting.settingEl);
+        const activate = new Setting(this.contentEl).setName("新建后加入学习与复习")
+            .setDesc("默认只收录。复用已有资料时保留原状态。").controlEl.createEl("input");
+        activate.type = "checkbox";
 
         knowledgeSelect.addEventListener("change", () => {
             this.knowledgeId = knowledgeSelect.value;
@@ -249,7 +262,7 @@ export class GaokaoImageEvidenceModal<TPlan> extends Modal {
                     if (this.busy || this.planned !== null) return;
                     actionSetting.setErrorMessage(null);
                     if (this.selectedFile === null) {
-                        actionSetting.setErrorMessage("请选择且仅选择一个本地图片文件。");
+                        actionSetting.setErrorMessage("请选择本地图片。");
                         return;
                     }
                     this.busy = true;
@@ -257,6 +270,9 @@ export class GaokaoImageEvidenceModal<TPlan> extends Modal {
                     try {
                         const planned = await this.options.onPlan({
                             file: this.selectedFile,
+                            additionalFiles: extra,
+                            activate: activate.checked,
+                            position,
                             subject: this.subject,
                             templateId: this.templateId,
                             title: this.title,
@@ -294,6 +310,7 @@ export class GaokaoImageEvidenceModal<TPlan> extends Modal {
                 ? "复用现有附件"
                 : "新建当前操作拥有的附件";
         const visibleLines = [
+            ...(confirmation.summary ?? []),
             `科目：${confirmation.subject}`,
             `模板：${confirmation.templateLabel}｜${confirmation.templateId}`,
             `实体：${confirmation.entityType}`,

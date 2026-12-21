@@ -1,29 +1,37 @@
 /* eslint-disable camelcase -- Event inputs use the persisted snake_case contract. */
 
 import { normalizePath, Notice, TFile, TFolder } from "obsidian";
-import { RoundTarget } from "src/gaokao/gaokao-manager";
-import { RoundCompletionInput, RoundState } from "src/gaokao/review-flow";
-import { inspectR1Text, planRoundPresentation, RoundPresentation } from "src/gaokao/review-presentation";
 
 import {
     formatEventConfirmation,
     GaokaoFeedback,
     GaokaoSubmissionGuard,
 } from "src/gaokao/feedback";
+import { RoundTarget } from "src/gaokao/gaokao-manager";
 import {
     assertGaokaoImageFolderState,
+    calculateGaokaoImageSha256,
+    canonicalExtensionForImageKind,
     commitPreparedGaokaoImageEvidence,
     CommittedGaokaoImageAttachment,
+    detectGaokaoImageKind,
+    GAOKAO_IMAGE_MAX_BYTES,
+    gaokaoImageBytesEqual,
     GaokaoImageSubject,
+    isCanonicalGaokaoImagePath,
     PreparedGaokaoImageEvidence,
     prepareGaokaoImageEvidence,
     revalidatePreparedGaokaoImageEvidence,
     rollbackGaokaoImageAttachment,
-    calculateGaokaoImageSha256, canonicalExtensionForImageKind, detectGaokaoImageKind,
-    GAOKAO_IMAGE_MAX_BYTES, gaokaoImageBytesEqual, isCanonicalGaokaoImagePath,
 } from "src/gaokao/image-evidence";
+import { findCapture } from "src/gaokao/intake-identity";
 import { LearningEventType, ReviewRating } from "src/gaokao/learning-event";
+import { paperSurface, reportPaperResult } from "src/gaokao/practice-surface";
+import { RoundCompletionInput, RoundState, sameRoundData } from "src/gaokao/review-flow";
+import type { PracticeHost } from "src/gaokao/review-presentation";
+import { inspectR1Text, RoundPresentation } from "src/gaokao/review-presentation";
 import { GaokaoEntity, GaokaoSubject } from "src/gaokao/schema";
+import type { TodayPlanItem } from "src/gaokao/today-planner";
 import {
     buildGaokaoNote,
     createGaokaoImageBodyEvidence,
@@ -45,8 +53,10 @@ import {
     GaokaoKnowledgePointChoice,
     GaokaoNoteCreationModal,
     GaokaoRecentEventsModal,
-    GaokaoRoundChoiceModal, GaokaoRoundResultModal,
+    GaokaoRoundChoiceModal,
+    GaokaoRoundResultModal,
 } from "src/ui/obsidian-ui-components/modals/gaokao-workflow-modal";
+import { formatDate } from "src/utils/dates";
 
 export interface GaokaoReviewFeedbackRequest {
     notePath: string;
@@ -63,6 +73,10 @@ interface GaokaoResolvedImageKnowledgePoint {
 
 interface GaokaoImageCapturePlan {
     readonly image: PreparedGaokaoImageEvidence;
+    readonly images: readonly PreparedGaokaoImageEvidence[];
+    readonly position: string;
+    readonly activate: boolean;
+    readonly reuse: boolean;
     readonly subject: GaokaoImageSubject;
     readonly title: string;
     readonly knowledgeId: string;
@@ -139,7 +153,7 @@ export class GaokaoWorkflowManager {
             reviewTag: this.getDefaultReviewTag(),
             onSubmit: async (input) => {
                 const guarded = await this.submissionGuard.run("create-note", async () => {
-                    const generated = buildGaokaoNote({ ...input, roundFlow: true });
+                    const generated = buildGaokaoNote({ ...input, activate: input.activate === true, roundFlow: true });
                     const existingIdPaths = this.plugin.dataManager.getGaokaoIdPaths(
                         generated.entity.gaokao_id,
                     );
@@ -157,7 +171,7 @@ export class GaokaoWorkflowManager {
                         generated.frontmatter,
                     );
                     await this.plugin.app.workspace.getLeaf().openFile(file);
-                    new Notice(`GAOKAO：已创建 ${file.path}。R1 待完成：准备来源后从 Today 或记录入口确认。`);
+                    new Notice(`GAOKAO：已创建 ${file.path}。${input.activate ? "已加入学习，R1 待确认。" : "仅收录，未加入复习。"}`);
                 });
                 if (guarded.status === "duplicate") {
                     throw new Error("另一条 GAOKAO 笔记正在创建，请稍候。");
@@ -182,7 +196,9 @@ export class GaokaoWorkflowManager {
                 await GaokaoImageEvidenceModal.capture(this.plugin.app, {
                     knowledgePoints,
                     onPlan: async (draft) => await this.planImageEvidenceCapture(draft),
-                    onCommit: async (plan) => await this.commitImageEvidenceCapture(plan),
+                    onCommit: async (plan) => await this.plugin.dataManager.withImageIntake(
+                        () => this.commitImageEvidenceCapture(plan),
+                    ),
                 });
             });
             if (guarded.status === "duplicate") {
@@ -207,16 +223,25 @@ export class GaokaoWorkflowManager {
             template.entityType === "problem_case"
                 ? this.resolveImageKnowledgePoint(draft.knowledgeId, draft.subject)
                 : null;
-        const gaokaoId = generateGaokaoId(template.id);
+        const images = [image];
+        for (const file of draft.additionalFiles ?? []) {
+            const next = await prepareGaokaoImageEvidence(this.plugin.app.vault, file, draft.subject);
+            if (!images.some(i => i.sha256 === next.sha256)) images.push(next);
+        }
+        const position = draft.position?.trim().normalize("NFC") ?? "";
+        if (/[\n\r[\]<>#|]/.test(position) || position.length > 180)
+            throw new Error("题目定位请使用一行简短的纯文字。");
+        const existing = await findCapture(this.plugin.app, template, title, knowledge?.id ?? "", position, images);
+        const gaokaoId = existing?.id ?? generateGaokaoId(template.id);
         const existingIdPaths = this.plugin.dataManager.getGaokaoIdPaths(gaokaoId);
-        if (existingIdPaths.length > 0) {
+        if (existingIdPaths.some(path => path !== existing?.file.path)) {
             throw new Error(
                 `新生成的 gaokao_id 已存在于：${existingIdPaths.join(", ")}。未生成替代 ID。`,
             );
         }
         const reviewTag = this.getDefaultReviewTag();
         const requestedNotePath = `${template.defaultFolder}/${title}.md`;
-        const notePath = this.findAvailableNotePath(requestedNotePath);
+        const notePath = existing?.file.path ?? this.findAvailableNotePath(requestedNotePath);
         const generated = buildGaokaoNote({
             roundFlow: true,
             templateId: template.id,
@@ -226,6 +251,9 @@ export class GaokaoWorkflowManager {
             source: "image_capture",
             knowledgeIds: knowledge === null ? [] : [knowledge.id],
             reviewTag,
+            activate: draft.activate === true,
+            position,
+            additionalEvidence: images.slice(1).map(i => createGaokaoImageBodyEvidence(i.attachmentPath, i.sha256)),
             bodyEvidence: createGaokaoImageBodyEvidence(image.attachmentPath, image.sha256),
         });
         if (generated.path !== requestedNotePath) {
@@ -234,6 +262,10 @@ export class GaokaoWorkflowManager {
         this.assertFolderCanBeEnsured(notePath.slice(0, notePath.lastIndexOf("/")));
         const plan: GaokaoImageCapturePlan = Object.freeze({
             image,
+            images: Object.freeze(images),
+            position,
+            activate: draft.activate === true,
+            reuse: !!existing,
             subject: draft.subject,
             title,
             knowledgeId: knowledge?.id ?? "",
@@ -243,11 +275,18 @@ export class GaokaoWorkflowManager {
             reviewTag,
             gaokaoId,
             notePath,
-            frontmatter: freezeFrontmatter(generated.frontmatter),
-            noteContent: generated.content,
+            frontmatter: freezeFrontmatter(existing?.meta ?? generated.frontmatter),
+            noteContent: existing?.content ?? generated.content,
         });
         return Object.freeze({
             confirmation: Object.freeze({
+                summary: Object.freeze([
+                    (existing ? "复用原 ID，保留原学习状态 " : plan.activate ? "新建并加入学习 " : "只收录，不加入复习 ") + gaokaoId,
+                    "题名 " + title + (position ? " · " + position : ""),
+                    ...images.slice(1).map(i => (i.disposition === "reused_existing" ? "复用 " : "新建 ") +
+                        i.attachmentPath + " · " + i.byteLength + " 字节"),
+                    ...images.slice(1).flatMap(i => i.duplicateRisk.sourceHintWarnings),
+                ]),
                 subject: plan.subject,
                 templateId: template.id,
                 templateLabel: template.label,
@@ -291,18 +330,28 @@ export class GaokaoWorkflowManager {
         ) {
             throw new Error("知识类模板不接受题例知识点关联。未写入任何内容。");
         }
-        const existingIdPaths = this.plugin.dataManager.getGaokaoIdPaths(plan.gaokaoId);
-        if (existingIdPaths.length > 0) {
-            throw new Error(
-                `已确认 gaokao_id 现已存在于：${existingIdPaths.join(", ")}。未写入任何内容。`,
-            );
+        const vault = this.plugin.app.vault;
+        const paths = this.plugin.dataManager.getGaokaoIdPaths(plan.gaokaoId);
+        if (paths.some(path => path !== plan.notePath))
+            throw new Error("已确认 gaokao_id 现已存在于其他路径。未写入任何内容。");
+        if (!plan.reuse && vault.getAbstractFileByPath(plan.notePath) !== null)
+            throw new Error("已确认笔记路径现已被占用，请重新核对以复用。");
+        for (const img of plan.images) {
+            await revalidatePreparedGaokaoImageEvidence(vault, img);
+            assertGaokaoImageFolderState(vault, img.attachmentPath);
         }
-        await revalidatePreparedGaokaoImageEvidence(this.plugin.app.vault, plan.image);
-        assertGaokaoImageFolderState(this.plugin.app.vault, plan.image.attachmentPath);
+        const existing = await findCapture(this.plugin.app, template, plan.title, plan.knowledgeId, plan.position, plan.images);
+        if (existing || plan.reuse) {
+            if (!plan.reuse || !existing || existing.id !== plan.gaokaoId || existing.file.path !== plan.notePath ||
+                existing.content !== plan.noteContent || plan.images.some(i => i.disposition !== "reused_existing"))
+                throw new Error("题目、附件或确认路径已改变，请重新核对。");
+            if (!paths.length) this.plugin.dataManager.indexGaokaoFrontmatter(existing.file.path, existing.meta);
+            await this.plugin.app.workspace.getLeaf().openFile(existing.file);
+            new Notice("GAOKAO：已复用原题，保留原学习状态和排期。");
+            return;
+        }
+        if (paths.length) throw new Error("已确认 gaokao_id 现已存在。");
         this.assertFolderCanBeEnsured(plan.notePath.slice(0, plan.notePath.lastIndexOf("/")));
-        if (this.plugin.app.vault.getAbstractFileByPath(plan.notePath) !== null) {
-            throw new Error(`已确认笔记路径 ${plan.notePath} 现已被占用。未写入任何内容。`);
-        }
         const rebuilt = buildGaokaoNote({
             roundFlow: true,
             templateId: template.id,
@@ -312,6 +361,9 @@ export class GaokaoWorkflowManager {
             source: "image_capture",
             knowledgeIds: knowledge === null ? [] : [knowledge.id],
             reviewTag: plan.reviewTag,
+            activate: plan.activate,
+            position: plan.position,
+            additionalEvidence: plan.images.slice(1).map(i => createGaokaoImageBodyEvidence(i.attachmentPath, i.sha256)),
             bodyEvidence: createGaokaoImageBodyEvidence(
                 plan.image.attachmentPath,
                 plan.image.sha256,
@@ -324,16 +376,15 @@ export class GaokaoWorkflowManager {
             throw new Error("已确认的完整笔记内容或 frontmatter 无法原样重建。未写入任何内容。");
         }
 
-        const attachment = await commitPreparedGaokaoImageEvidence(
-            this.plugin.app.vault,
-            plan.image,
-        );
-        if (attachment.path !== plan.image.attachmentPath) {
-            throw new Error(`附件提交返回未确认路径 ${attachment.path}；笔记未创建，附件已保留。`);
-        }
-
+        const attachments: CommittedGaokaoImageAttachment[] = [];
         let noteFile: TFile;
         try {
+            for (const img of plan.images) {
+                const committed = await commitPreparedGaokaoImageEvidence(vault, img);
+                if (committed.path !== img.attachmentPath)
+                    throw new Error("附件提交返回未确认路径，已保留。");
+                attachments.push(committed);
+            }
             await this.ensureFolder(plan.notePath.slice(0, plan.notePath.lastIndexOf("/")));
             if (this.plugin.app.vault.getAbstractFileByPath(plan.notePath) !== null) {
                 throw new Error(`已确认笔记路径 ${plan.notePath} 在提交期间被占用。`);
@@ -343,9 +394,10 @@ export class GaokaoWorkflowManager {
                 throw new Error(`Vault 返回了未确认的笔记路径 ${noteFile.path}。`);
             }
         } catch (error: unknown) {
-            return await this.failAfterNoteCreationError(plan, attachment, error);
+            return await this.failAfterNoteCreationError(plan, attachments, error);
         }
 
+        const attachment = attachments[0];
         try {
             this.plugin.dataManager.indexGaokaoFrontmatter(noteFile.path, plan.frontmatter);
         } catch (error: unknown) {
@@ -370,9 +422,9 @@ export class GaokaoWorkflowManager {
         }
         const disposition =
             attachment.disposition === "reused_existing" ? "复用现有附件" : "新建附件";
-        new Notice(`GAOKAO：已创建 ${noteFile.path}｜${disposition} ${attachment.path}。来源已准备，R1 尚待确认。`);
+        new Notice(`GAOKAO：已创建 ${noteFile.path}｜${disposition} ${attachment.path}。${plan.activate ? "R1 尚待确认。" : "仅收录，未加入复习。"}`);
         // Preparation succeeded. Cancellation/failure below must not re-create or delete either resource.
-        await this.startRound(plan.gaokaoId);
+        if (plan.activate) await this.startRound(plan.gaokaoId);
     }
 
     private resolveImageKnowledgePoint(
@@ -429,20 +481,20 @@ export class GaokaoWorkflowManager {
 
     private async failAfterNoteCreationError(
         plan: GaokaoImageCapturePlan,
-        attachment: CommittedGaokaoImageAttachment,
+        attachments: CommittedGaokaoImageAttachment[],
         cause: unknown,
     ): Promise<never> {
         const causeMessage = messageFromError(cause, "未知笔记创建错误");
         const current = this.plugin.app.vault.getAbstractFileByPath(plan.notePath);
         if (current === null) {
-            const rollback = await rollbackGaokaoImageAttachment(this.plugin.app.vault, attachment);
-            const orphanSuffix =
-                "orphanPath" in rollback ? ` 孤立附件路径：${rollback.orphanPath}。` : "";
-            throw new Error(
-                `笔记路径 ${plan.notePath} 确认不存在。${rollback.detail}${orphanSuffix} 原因：${causeMessage}`,
-            );
+            const details: string[] = [];
+            for (const item of attachments.reverse()) {
+                const rollback = await rollbackGaokaoImageAttachment(this.plugin.app.vault, item);
+                details.push(rollback.detail, "orphanPath" in rollback ? "孤立附件路径：" + rollback.orphanPath : "");
+            }
+            throw new Error("笔记路径 " + plan.notePath + " 确认不存在。" + details.join(" ") + " 原因：" + causeMessage);
         }
-
+        const attachment = { path: attachments.map(item => item.path).join("、") };
         if (current instanceof TFile && current.extension.toLowerCase() === "md") {
             let classification: string;
             try {
@@ -501,6 +553,33 @@ export class GaokaoWorkflowManager {
         }
     }
 
+    // A Today row can present vetted plain text in place. Never open the full note as a fallback.
+    async openTodayPractice(item: TodayPlanItem, host: PracticeHost): Promise<void> {
+        const { entityId, round, cycleRef } = item;
+        const data = this.plugin.dataManager;
+        const vault = this.plugin.app.vault;
+        const target = await data.resolveRoundTarget(entityId);
+        const file = vault.getAbstractFileByPath(target.path);
+        if (!(file instanceof TFile) || (round !== "R2" && round !== "R3") || !cycleRef) {
+            throw new Error("本轮材料不可用。");
+        }
+        const text = await vault.read(file);
+        const derived = data.gaokaoManager.getRoundState(entityId);
+        const resolved = data.resolveGaokaoEntity(entityId);
+        if (!host.current() || data.todaySyncIssue || !data.isOsrCoreLoaded() ||
+            data.data.gaokao.pendingRoundCommit || !derived.ok || item.flowIssue ||
+            target.entityId !== entityId || target.path !== item.path || file.path !== item.path ||
+            vault.getAbstractFileByPath(item.path) !== file || resolved?.path !== item.path ||
+            resolved.entity.subject !== item.subject || derived.state.round !== round ||
+            derived.state.cycleRef !== cycleRef || !derived.state.tail ||
+            !target.schedule || !Number.isFinite(item.dueUnix) || formatDate(item.dueUnix) !== target.schedule.due ||
+            !sameRoundData(target.schedule, derived.state.tail.schedule_after)) {
+            throw new Error("项目、轮次或排期已变化。");
+        }
+        await this.presentation.openPractice(host, file, text, entityId, cycleRef, round,
+            () => this.showRoundResult(entityId, derived.state, undefined, item));
+    }
+
     async startRound(entityId: string, userRating?: ReviewRating): Promise<void> {
         try {
             if (this.plugin.dataManager.data.gaokao.pendingRoundCommit) { await this.showRoundRecovery(); return; }
@@ -511,16 +590,18 @@ export class GaokaoWorkflowManager {
             if (state.round === "R2" || state.round === "R3") {
                 const file = this.plugin.app.vault.getAbstractFileByPath(target.path);
                 if (!(file instanceof TFile) || !state.cycleRef) throw new Error("展示目标或周期不可用。");
-                const parsed = planRoundPresentation(await this.plugin.app.vault.read(file), file.basename, state.round);
-                if (parsed.ok === false) throw new Error(parsed.issue);
-                const choice = await GaokaoRoundChoiceModal.choose(this.plugin.app, `${state.round}｜展示前确认`,
-                    state.round === "R2"
-                        ? "请确认准备阶段已核对：Identity 无答案，Source 仅现实位置/链接，Prompt 是无答案题面或纸面任务。完整原图及解答会默认折叠。"
-                        : "请确认准备阶段已核对：Identity 无答案，Source 仅现实位置/链接，Cues 是 3–5 个短关键词。其余内容默认折叠。",
-                    [["ready", "已确认，开始本轮"]]);
-                if (choice !== "ready") return;
-                await this.presentation.open(file, entityId, state.cycleRef, state.round,
-                    async () => await this.showRoundResult(entityId, state, userRating));
+                const leaf = this.plugin.app.workspace.activeLeaf;
+                if (!leaf || !state.tail || !sameRoundData(target.schedule, state.tail.schedule_after))
+                    throw new Error("排期或当前窗口需要核对。");
+                const host = paperSurface(this.plugin.app, leaf, state.round,
+                    () => this.plugin.isInitialized && !this.plugin.dataManager.todaySyncIssue, () => undefined);
+                try {
+                    const text = await this.plugin.app.vault.read(file);
+                    await this.presentation.openPractice(host, file, text, entityId, state.cycleRef, state.round,
+                        async () => await this.showRoundResult(entityId, state, userRating));
+                } catch {
+                    host.invalidate?.();
+                }
             } else {
                 await this.showRoundResult(entityId, state, userRating);
             }
@@ -532,43 +613,70 @@ export class GaokaoWorkflowManager {
         const derived = this.plugin.dataManager.gaokaoManager.getRoundState(entityId);
         if (derived.ok === false) { new Notice(derived.issue, 10000); return; }
         if (derived.state.round === "R2" || derived.state.round === "R3") {
-            try { await this.presentation.assertReady(entityId, derived.state.cycleRef); }
+            try { await this.presentation.assertReady(entityId, derived.state.cycleRef, derived.state.round); }
             catch { await this.startRound(entityId, userRating); return; }
         }
         await this.showRoundResult(entityId, derived.state, userRating);
     }
 
-    private async showRoundResult(entityId: string, state: RoundState, userRating?: ReviewRating): Promise<void> {
+    private async showRoundResult(entityId: string, state: RoundState, userRating?: ReviewRating, todayItem?: TodayPlanItem): Promise<void> {
         try {
             const target = await this.plugin.dataManager.resolveRoundTarget(entityId);
             const resolved = this.plugin.dataManager.resolveGaokaoEntity(entityId);
             const file = this.plugin.app.vault.getAbstractFileByPath(target.path);
             if (!resolved || !(file instanceof TFile)) throw new Error("目标身份已改变。");
-            if (state.round === "R2" || state.round === "R3") await this.presentation.assertReady(entityId, state.cycleRef);
+            if (state.round === "R2" || state.round === "R3") await this.presentation.assertReady(entityId, state.cycleRef, state.round);
+            if (todayItem) {
+                const data = this.plugin.dataManager;
+                const current = data.gaokaoManager.getRoundState(entityId);
+                if (!current.ok || data.todaySyncIssue || data.data.gaokao.pendingRoundCommit ||
+                    current.state.round !== todayItem.round || current.state.cycleRef !== todayItem.cycleRef ||
+                    !sameRoundData(target.schedule, state.tail?.schedule_after) ||
+                    target.path !== todayItem.path || resolved.entity.subject !== todayItem.subject) {
+                    throw new Error("本轮状态已变化，请返回今日核对。");
+                }
+            }
             const source = state.round === "R1" ? await this.verifyR1Source(target) : undefined;
             const practiceHint = state.round === "R4" ? inspectR1Text(await this.plugin.app.vault.read(file)).variantPool : undefined;
-            new GaokaoRoundResultModal(this.plugin.app, {
+            const protectedRound = state.round === "R2" || state.round === "R3";
+            const surface = this.plugin.app.workspace.activeLeaf?.view?.containerEl?.ownerDocument
+                .querySelector("dialog.gaokao-paper[open]");
+            const resultModal = new GaokaoRoundResultModal(this.plugin.app, {
                 entityId, state, title: file.basename, subject: resolved.entity.subject, userRating,
                 sourceSummary: source?.summary, expectedSourceText: source?.text, expectedPath: target.path,
                 practiceHint,
                 history: this.plugin.dataManager.getGaokaoEventHistory(entityId),
                 onSubmit: async (input) => {
-                    const result = await this.plugin.dataManager.completeRound(input);
+                    const data = this.plugin.dataManager;
+                    const live = data.gaokaoManager.getRoundState(entityId);
+                    if (!live.ok || !sameRoundData(live.state, state) || data.todaySyncIssue ||
+                        data.data.gaokao.pendingRoundCommit || input.entityId !== entityId ||
+                        input.expectedCycleRef !== state.cycleRef) throw new Error("本轮已变化，请重新核对。");
+                    // Compare the exact result-dialog receipt inside the existing serialized transaction.
+                    const result = await data.completeRound({ ...input, expectedSchedule: target.schedule });
                     this.plugin.refreshGaokaoToday();
+                    if (protectedRound) reportPaperResult(surface, result);
+                    if (result.status === "pending" && protectedRound) resultModal.close();
                     if (result.status !== "committed") throw new Error(result.issue);
                     this.presentation.clear(entityId);
                     new Notice(result.refreshIssue ?? "本轮已记录；下一行为由事件链推导，排期沿用原 scheduler。", 10000);
                     if (!result.refreshIssue && this.plugin.dataManager.data.settings.autoNextNote) {
+                        if (protectedRound) surface?.querySelector<HTMLButtonElement>("button")?.click();
                         // Defer until the result dialog closes; navigation never invokes scoring.
                         window.setTimeout(() => { void this.plugin.nextNoteReviewHandler.autoReviewNextNote(); }, 0);
                     }
                 },
-            }).open();
+            });
+            resultModal.open();
+            if (protectedRound && surface) surface.append(resultModal.containerEl);
         } catch (error: unknown) { new Notice(messageFromError(error, "完成界面未就绪。"), 10000); }
     }
 
     async validateRoundAction(target: RoundTarget, input: RoundCompletionInput): Promise<void> {
         const derived = this.plugin.dataManager.gaokaoManager.getRoundState(input.entityId);
+        if (this.plugin.dataManager.todaySyncIssue || this.plugin.dataManager.data.gaokao.pendingRoundCommit ||
+            target.entityId !== input.entityId || (input.expectedSchedule !== undefined &&
+            !sameRoundData(input.expectedSchedule, target.schedule))) throw new Error("目标或排期已变化，请重新核对。");
         if (derived.ok === false || derived.state.cycleRef !== input.expectedCycleRef) throw new Error("行动周期已改变。");
         const resolved = this.plugin.dataManager.resolveGaokaoEntity(input.entityId);
         if (input.expectedPath !== target.path || input.expectedSubject !== resolved?.entity.subject) throw new Error("打开结果界面后目标路径或学科已改变，请重新确认。");
@@ -576,7 +684,7 @@ export class GaokaoWorkflowManager {
             const source = await this.verifyR1Source(target);
             if (source.text !== input.expectedSourceText) throw new Error("R1 来源在结果界面打开后改变，请重新确认。");
         }
-        if (derived.state.round === "R2" || derived.state.round === "R3") await this.presentation.assertReady(input.entityId, input.expectedCycleRef);
+        if (derived.state.round === "R2" || derived.state.round === "R3") await this.presentation.assertReady(input.entityId, input.expectedCycleRef, derived.state.round);
     }
 
     private async verifyR1Source(target: RoundTarget): Promise<{ summary: string; text: string }> {

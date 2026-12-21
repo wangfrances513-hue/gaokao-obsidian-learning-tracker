@@ -3,6 +3,7 @@
 import "src/ui/obsidian-ui-components/item-views/gaokao-today-view.css";
 import { ItemView, setIcon, WorkspaceLeaf } from "obsidian";
 
+import { paperSurface } from "src/gaokao/practice-surface";
 import type { GaokaoTodayManager } from "src/gaokao/today-manager";
 import { TodayPlanItem } from "src/gaokao/today-planner";
 import { formatDate } from "src/utils/dates";
@@ -16,11 +17,11 @@ const ENTITY_TYPE_LABELS = {
 } as const;
 
 const NEED_LABELS = {
-    again: "Again",
-    hard: "Hard",
+    again: "需重做",
+    hard: "较难",
     unrated: "未评分",
-    good: "Good",
-    easy: "Easy",
+    good: "顺利",
+    easy: "轻松",
 } as const;
 
 export class GaokaoTodayView extends ItemView {
@@ -46,209 +47,284 @@ export class GaokaoTodayView extends ItemView {
     }
 
     protected onOpen(): Promise<void> {
+        if (this.app?.vault?.on && this.registerEvent) {
+            const changed = () => this.invalidate();
+            this.registerEvent(this.app.vault.on("modify", changed));
+            this.registerEvent(this.app.vault.on("create", changed));
+            this.registerEvent(this.app.vault.on("rename", changed));
+            this.registerEvent(this.app.vault.on("delete", changed));
+            this.registerEvent(this.app.metadataCache.on("changed", changed));
+        }
         this.redraw();
         return Promise.resolve();
     }
 
-    protected onClose(): Promise<void> { this.renderGeneration++; return Promise.resolve(); }
+    private expiry?: number;
+    private loading = false;
+
+    private invalidate(): void {
+        if (!this.contentEl.isConnected) return;
+        this.reset();
+        this.header();
+        this.status("资料或日期已变化，请刷新后重新核对。", true);
+    }
+
+    private release?: () => void;
+    private closePaper?: () => void;
+
+    private reset(): number {
+        window.clearTimeout(this.expiry);
+        this.loading = false;
+        this.entering = false;
+        this.release?.();
+        this.release = undefined;
+        this.contentEl.empty();
+        this.contentEl.addClass("gaokao-today-page");
+        this.contentEl.scrollTop = 0;
+        return ++this.renderGeneration;
+    }
+
+    protected onClose(): Promise<void> {
+        this.reset();
+        this.closePaper?.();
+        return Promise.resolve();
+    }
 
     redraw(): void {
-        const generation = ++this.renderGeneration;
-        void this.renderSnapshot(generation).catch(() => {
+        const generation = this.reset();
+        this.loading = true;
+        this.status("正在核对今日排期…");
+        this.expiry = window.setTimeout(() => {
             if (generation !== this.renderGeneration) return;
-            this.contentEl.empty();
-            this.contentEl.createEl("p", { text: "Today 当前无法核对权威排期，请稍后刷新。" });
+            this.reset();
+            this.header();
+            this.status("核对超时，未取得完整排期。请刷新。", true);
+        }, 7000);
+        void this.renderSnapshot(generation).catch((error: unknown) => {
+            if (generation !== this.renderGeneration) return;
+            this.reset();
+            this.header();
+            const sync = this.todayManager.readiness?.();
+            const stale = (error as { reason?: string } | null)?.reason === "stale";
+            this.status(sync ?? (stale ? "资料或日期已变化，请刷新后重新核对。" :
+                "暂时无法读取排期。请检查连接后刷新。"), true);
         });
+    }
+
+    private status(message: string, warning = false): HTMLElement {
+        const panel = this.contentEl.createDiv(warning ? "gt-message gt-warning" : "gt-message");
+        panel.setAttr("role", warning ? "alert" : "status");
+        panel.createEl("p", { text: message });
+        return panel;
+    }
+
+    private control(
+        parent: HTMLElement,
+        text: string,
+        callback: () => void,
+        icon?: string,
+    ): HTMLButtonElement {
+        const button = parent.createEl("button", { cls: "gt-control" });
+        button.setAttr("type", "button");
+        if (icon) setIcon(button.createSpan(), icon);
+        button.createSpan({ text });
+        button.onClickEvent(callback);
+        return button;
+    }
+
+    private header(date?: number): void {
+        const bar = this.contentEl.createDiv("gt-header");
+        const title = bar.createDiv("gt-heading");
+        if (date !== undefined) {
+            const meta = title.createDiv("gt-date");
+            setIcon(meta.createSpan(), "calendar-days");
+            meta.createSpan({ text: formatDate(date) });
+        }
+        title.createEl("h1", { text: "今日复习" });
+        this.control(bar, "刷新", () => this.redraw(), "refresh-cw");
     }
 
     private async renderSnapshot(generation: number): Promise<void> {
         const snapshot = await this.todayManager.createSnapshot();
         if (generation !== this.renderGeneration) return;
-        const { plan } = snapshot;
+        window.clearTimeout(this.expiry);
+        this.loading = false;
+        const midnight = new Date();
+        midnight.setHours(24, 0, 0, 0);
+        this.expiry = window.setTimeout(() => this.invalidate(), midnight.getTime() - Date.now());
+        const { plan, invalidOrDuplicateCount: invalid } = snapshot;
         this.contentEl.empty();
-        this.contentEl.addClass("gaokao-today-page");
-
-        const header = this.contentEl.createDiv("gaokao-today-header");
-        const heading = header.createDiv("gaokao-today-heading");
-        const icon = heading.createSpan("gaokao-today-heading-icon");
-        setIcon(icon, "calendar-check-2");
-        const title = heading.createDiv();
-        title.createEl("h1", { text: "Today" });
-        title.createDiv({
-            cls: "gaokao-today-date",
-            text: formatDate(plan.todayUnix),
-        });
-
-        const refresh = header.createEl("button", {
-            cls: "gaokao-today-refresh",
-            text: "刷新",
-        });
-        refresh.setAttr("type", "button");
-        refresh.onClickEvent(() => this.redraw());
-
-        const summary = this.contentEl.createDiv("gaokao-today-summary");
-        this.createSummaryCard(
-            summary,
-            "到期复习",
-            plan.protectedReviews.length.toString(),
-            "全部保留",
-        );
-        this.createSummaryCard(
-            summary,
-            "最低建议",
-            plan.minimumRecommendedReviews.length.toString(),
-            "先完成这些复习",
-        );
-        this.createSummaryCard(
-            summary,
-            "推荐学习",
-            plan.discretionaryWork.length.toString(),
-            "未排期主动任务",
-        );
-
-        const primaryEntityId =
-            plan.protectedReviews[0]?.entityId ?? plan.discretionaryWork[0]?.entityId;
-        this.renderProtectedReviews(plan, primaryEntityId);
-        this.renderDiscretionaryWork(plan.discretionaryWork, primaryEntityId);
-
+        this.header(plan.todayUnix);
+        const issue = snapshot.syncIssue ?? this.todayManager.readiness?.();
+        if (issue) {
+            this.status(issue, true);
+            return;
+        }
         if (snapshot.pendingIssue) {
-            const pending = this.contentEl.createDiv("gaokao-today-diagnostics");
-            pending.createEl("p", { text: snapshot.pendingIssue });
-            pending.createEl("button", { text: "核对未确认提交" }).onClickEvent(() => { void this.todayManager.openRecovery(); });
-        }
-
-        if (snapshot.invalidOrDuplicateCount > 0 || plan.unavailableScheduleCount > 0) {
-            const diagnostics = this.contentEl.createDiv("gaokao-today-diagnostics");
-            diagnostics.createEl("strong", { text: "安全排除：" });
-            const messages: string[] = [];
-            if (snapshot.invalidOrDuplicateCount > 0) {
-                messages.push(`${snapshot.invalidOrDuplicateCount} 个无效或重复实体`);
-            }
-            if (plan.unavailableScheduleCount > 0) {
-                messages.push(`${plan.unavailableScheduleCount} 个调度状态不可用实体`);
-            }
-            diagnostics.appendText(`${messages.join("；")}未进入今日计划。`);
-        }
-
-        if (plan.protectedReviews.length === 0 && plan.discretionaryWork.length === 0) {
-            this.contentEl.createDiv({
-                cls: "gaokao-today-empty gaokao-today-empty-all",
-                text: "今天没有可执行的 GAOKAO 项目。不会为了填满页面而制造任务。",
-            });
-        }
-    }
-
-    private createSummaryCard(
-        parent: HTMLElement,
-        label: string,
-        value: string,
-        detail: string,
-    ): void {
-        const card = parent.createDiv("gaokao-today-summary-card");
-        card.createDiv({ cls: "gaokao-today-summary-label", text: label });
-        card.createDiv({ cls: "gaokao-today-summary-value", text: value });
-        card.createDiv({ cls: "gaokao-today-summary-detail", text: detail });
-    }
-
-    private renderProtectedReviews(
-        plan: {
-            protectedReviews: TodayPlanItem[];
-            minimumRecommendedReviews: TodayPlanItem[];
-        },
-        primaryEntityId: string | undefined,
-    ): void {
-        const section = this.createSection(
-            "到期与逾期复习",
-            "调度器是唯一日期权威；学科权重不会隐藏这里的任何项目。",
-        );
-        if (plan.protectedReviews.length === 0) {
-            section.createDiv({ cls: "gaokao-today-empty", text: "今天没有到期复习。" });
-            return;
-        }
-
-        const minimumIds = new Set(plan.minimumRecommendedReviews.map((item) => item.entityId));
-        const list = section.createDiv("gaokao-today-list");
-        for (const item of plan.protectedReviews) {
-            const badge = minimumIds.has(item.entityId) ? "最低建议" : "到期积压";
-            this.createItem(
-                list,
-                item,
-                badge,
-                this.formatDueStatus(item),
-                item.entityId === primaryEntityId,
-            );
-        }
-    }
-
-    private renderDiscretionaryWork(
-        items: TodayPlanItem[],
-        primaryEntityId: string | undefined,
-    ): void {
-        const section = this.createSection(
-            "最低日常任务 / 推荐学习",
-            "仅对未排期的有效实体排序；不会提前改写或替代复习调度。",
-        );
-        if (items.length === 0) {
-            section.createDiv({
-                cls: "gaokao-today-empty",
-                text: "当前没有合适的主动学习候选。",
+            const pending = this.status("上次提交还没有收到确认。请先核对，避免重复记录。", true);
+            this.control(pending, "核对未确认提交", () => {
+                if (generation === this.renderGeneration) void this.todayManager.openRecovery();
             });
             return;
         }
 
-        const list = section.createDiv("gaokao-today-list");
-        for (const item of items) {
-            this.createItem(
-                list,
-                item,
-                "推荐",
-                `学习需求：${NEED_LABELS[item.needLabel]}`,
-                item.entityId === primaryEntityId,
+        const partial = invalid > 0 || plan.unavailableScheduleCount > 0;
+        if (partial) {
+            const issues: string[] = [];
+            if (invalid) issues.push(`${invalid} 项无效或重复`);
+            if (plan.unavailableScheduleCount)
+                issues.push(`${plan.unavailableScheduleCount} 项调度状态不可用`);
+            this.status(issues.join("，") + "。以下仅列出已核实的项目。", true);
+        }
+        const due = plan.protectedReviews;
+        const minimum = new Set(plan.minimumRecommendedReviews.map((item) => item.entityId));
+        if (!due.length) {
+            this.status(partial ? "到期情况尚未核全。" : "今天没有到期复习。");
+        } else {
+            const summary = this.contentEl.createDiv("gt-summary");
+            summary.createSpan({ text: (partial ? "已核实到期" : "到期") + ` ${due.length} 项` });
+            const ready = due.filter(
+                (item) => minimum.has(item.entityId) && !item.flowIssue,
+            ).length;
+            if (ready && !partial) summary.createSpan({ text: `建议先做 ${ready} 项` });
+            const first = !partial && due[0].round && !due[0].flowIssue ? due[0] : null;
+            if (first) this.row(this.contentEl, first, 1, true, false, true);
+            if (!first || due.length > 1) {
+                const list = this.contentEl.createEl("section", { cls: "gt-section" });
+                list.createEl("h2", { text: first ? "其余到期项目" : "到期项目" });
+                due.forEach((item, index) => {
+                    if (item !== first)
+                        this.row(
+                            list,
+                            item,
+                            index + 1,
+                            false,
+                            !partial && minimum.has(item.entityId),
+                            true,
+                        );
+                });
+            }
+        }
+        if (!partial && plan.discretionaryWork.length) {
+            const extra = this.contentEl.createEl("details", { cls: "gt-section gt-extra" });
+            extra.createEl("summary", {
+                text: `自主学习 · ${plan.discretionaryWork.length} 项未排期`,
+            });
+            plan.discretionaryWork.forEach((item, i) =>
+                this.row(extra, item, i + 1, false, false, false),
             );
         }
     }
 
-    private createSection(title: string, description: string): HTMLElement {
-        const section = this.contentEl.createEl("section", { cls: "gaokao-today-section" });
-        section.createEl("h2", { text: title });
-        section.createEl("p", { cls: "gaokao-today-section-description", text: description });
-        return section;
-    }
-
-    private createItem(
+    private row(
         parent: HTMLElement,
         item: TodayPlanItem,
-        badge: string,
-        status: string,
-        isPrimary: boolean,
+        index: number,
+        primary: boolean,
+        priority: boolean,
+        due: boolean,
     ): void {
-        const button = parent.createEl("button", { cls: "gaokao-today-item" });
+        const button = parent.createEl("button", { cls: primary ? "gt-row gt-lead" : "gt-row" });
         button.setAttr("type", "button");
-        button.setAttr("aria-label", `${item.title}：${item.action}`);
-        button.disabled = !!item.flowIssue;
-        button.onClickEvent(() => void this.todayManager.openEntity(item.entityId));
-
-        const main = button.createDiv("gaokao-today-item-main");
-        const titleRow = main.createDiv("gaokao-today-item-title-row");
-        if (isPrimary) {
-            titleRow.createSpan({ cls: "gaokao-today-badge", text: "立即开始" });
-        }
-        titleRow.createSpan({ cls: "gaokao-today-badge", text: badge });
-        titleRow.createSpan({ cls: "gaokao-today-item-title", text: item.title });
-        main.createDiv({
-            cls: "gaokao-today-item-meta",
-            text: `${item.subject} · ${ENTITY_TYPE_LABELS[item.entityType]} · ${status}`,
+        const blocked = !!item.flowIssue || !item.round;
+        const protectedText = item.round === "R2" || item.round === "R3";
+        const action = item.round === "R2" ? "纸笔作答" : "关键词回忆";
+        const title = blocked ? "待核对" : protectedText ? action : item.title;
+        const round = item.round ?? "待核对";
+        const position = String(index).padStart(2, "0");
+        const status = due
+            ? item.dueStatus === "overdue"
+                ? `逾期 ${item.overdueDays} 天`
+                : "今日到期"
+            : "自主学习";
+        const label = [
+            item.subject,
+            round,
+            `第 ${index} 项`,
+            title,
+            status,
+            priority && !blocked ? "建议先做" : "",
+        ];
+        button.setAttr("aria-label", label.filter(Boolean).join("，"));
+        button.disabled = blocked;
+        const generation = this.renderGeneration;
+        button.onClickEvent(() => {
+            if (!blocked && button.isConnected && this.renderGeneration === generation)
+                void this.enter(item, button);
         });
-
-        const execution = button.createDiv("gaokao-today-execution");
-        execution.createSpan({ text: `${item.round ?? "待核对"}｜最近状态：${NEED_LABELS[item.needLabel]}` });
-        execution.createEl("small", { text: item.action });
-        const arrow = button.createSpan("gaokao-today-item-arrow");
-        setIcon(arrow, "arrow-up-right");
+        if (!primary) button.createSpan({ cls: "gt-number", text: position });
+        const main = button.createSpan("gt-main");
+        if (primary) {
+            const pre = main.createSpan("gt-pre");
+            setIcon(pre.createSpan(), protectedText ? "book-open" : "bookmark");
+            pre.createSpan({
+                text: `第 ${position} 项  ·  ${round}  ·  ${ENTITY_TYPE_LABELS[item.entityType]}`,
+            });
+        }
+        const heading = main.createSpan("gt-title");
+        heading.createSpan({ text: item.subject + " · " + title });
+        if (!primary && priority && !blocked)
+            heading.createSpan({ cls: "gt-priority", text: "先做" });
+        const parts = primary ? [status] : [round, ENTITY_TYPE_LABELS[item.entityType], status];
+        if (item.needLabel !== "unrated") parts.push("上次" + NEED_LABELS[item.needLabel]);
+        if (!blocked && !protectedText) parts.push(item.action);
+        main.createSpan({ cls: "gt-meta", text: parts.join("  ·  ") });
+        if (!blocked) {
+            const end = button.createSpan("gt-cta");
+            if (primary)
+                end.createSpan({
+                    text:
+                        item.round === "R2"
+                            ? "查看题面"
+                            : item.round === "R3"
+                              ? "查看关键词"
+                              : "打开本轮",
+                });
+            setIcon(end.createSpan(), primary ? "arrow-right" : "chevron-right");
+        }
     }
 
-    private formatDueStatus(item: TodayPlanItem): string {
-        if (item.dueStatus === "overdue") return `逾期 ${item.overdueDays ?? 0} 天`;
-        return "今日到期";
+    private entering = false;
+
+    private async enter(
+        item: TodayPlanItem,
+        button: HTMLButtonElement,
+    ): Promise<void> {
+        if (this.loading || this.entering) return;
+        const generation = this.renderGeneration;
+        const current = () => this.renderGeneration === generation;
+        this.entering = true;
+        this.contentEl.querySelectorAll<HTMLButtonElement>(".gt-row").forEach(row => { row.disabled = true; });
+        button.setAttr("aria-busy", "true");
+        const note = button.createSpan({ cls: "gt-progress", text: "正在核对…" });
+        note.setAttr("role", "status");
+        try {
+            if (item.round !== "R2" && item.round !== "R3") {
+                await this.todayManager.openEntity(item);
+                return;
+            }
+            const paper = paperSurface(this.app, this.leaf, item.round, current, () => {
+                this.closePaper = undefined;
+                if (current()) this.redraw();
+            });
+            this.closePaper = paper.close;
+            this.release = paper.invalidate;
+            await this.todayManager.openEntity(item, paper);
+            if (current()) this.contentEl.empty();
+        } catch {
+            if (!current()) return;
+            this.reset();
+            this.header();
+            this.status("项目、轮次或材料还需核对。若题目需要原图，请让 GPT 核对本题净图。", true);
+            this.control(this.contentEl, "返回列表", () => this.redraw(), "arrow-left");
+        } finally {
+            if (current()) {
+                this.entering = false;
+                if (button.isConnected) this.redraw();
+            }
+            note.remove();
+            button.removeAttribute("aria-busy");
+        }
     }
+
 }

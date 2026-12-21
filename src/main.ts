@@ -1,3 +1,4 @@
+import { reading, readerCode } from "src/ui/reading";
 import { Notice, Plugin, TFile } from "obsidian";
 
 import { CommandManager } from "src/command-manager";
@@ -25,6 +26,7 @@ export default class SRPlugin extends Plugin {
     private _reminderManager: ReminderManager | null = null;
     private _gaokaoTodayManager: GaokaoTodayManager | null = null;
     public isInitialized: boolean = false;
+    readonly readerCode = readerCode;
 
     async onload(): Promise<void> {
         try {
@@ -63,7 +65,7 @@ export default class SRPlugin extends Plugin {
                 async (id, rating) => await gaokaoWorkflowManager.openRoundEntry(id, rating),
                 async (target, input) => await gaokaoWorkflowManager.validateRoundAction(target, input),
             );
-            this._gaokaoTodayManager = new GaokaoTodayManager(this);
+            this._gaokaoTodayManager = new GaokaoTodayManager(this, (item, host) => gaokaoWorkflowManager.openTodayPractice(item, host));
             this.dataManager.setGaokaoReviewFeedbackProvider(
                 async (request) => await gaokaoWorkflowManager.captureReviewFeedback(request),
             );
@@ -101,6 +103,7 @@ export default class SRPlugin extends Plugin {
                 this._reminderManager = new ReminderManager(this, this.uiManager, this.dataManager);
 
                 this.isInitialized = true;
+                reading(this);
                 if (this.dataManager.data.gaokao.pendingRoundCommit) {
                     const recovery = await this.dataManager.inspectRoundRecovery();
                     new Notice(`GAOKAO 未确认提交：${recovery.issue}`, 10000);

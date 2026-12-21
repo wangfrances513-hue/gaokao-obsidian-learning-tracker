@@ -210,6 +210,13 @@ jest.mock("obsidian", () => {
         Modal: MockModal,
         Notice: jest.fn(),
         Setting: MockSetting,
+        // Only decode the JSON scalars and lists emitted by serializeFrontmatter.
+        parseYaml: (text: string) => Object.fromEntries(text.split(/\n(?=\w)/).map(field => {
+            const split = field.indexOf(":");
+            const raw = field.slice(split + 1).trim();
+            return [field.slice(0, split), raw.startsWith("- ") ?
+                raw.split(/\n  /).map(v => JSON.parse(v.slice(2))) : JSON.parse(raw)];
+        })),
         TFile: MockTFile,
         TFolder: MockTFolder,
         normalizePath: (path: string) => path.replace(/\/{2,}/g, "/"),
@@ -278,6 +285,7 @@ interface FrozenCapturePlan {
 
 class ManagerVault {
     readonly entries = new Map<string, VaultEntry>();
+    getMarkdownFiles = () => Array.from(this.entries.values()).filter(f => f instanceof RuntimeTFile);
     readonly contents = new Map<string, string>();
     createError: Error | null = null;
     beforeCreateError: ((path: string, content: string) => void) | null = null;
@@ -380,6 +388,7 @@ function setupManager() {
     ];
     const candidateOverrides = new Map<string, string[]>();
     const dataManager = {
+        withImageIntake: (f: () => Promise<void>) => f(),
         data: { settings: { tagsToReview: ["review"] } },
         getGaokaoKnowledgePoints: jest.fn(() => knowledgePoints),
         getGaokaoIdPaths: jest.fn((id: string) => {
@@ -398,6 +407,7 @@ function setupManager() {
     };
     const openFile = jest.fn(async (): Promise<void> => undefined);
     const plugin = {
+        register: jest.fn(),
         isInitialized: true,
         app: {
             vault,
@@ -476,6 +486,73 @@ describe("Task 011 first-slice workflow orchestration", () => {
         if (capturedOptions === null) throw new Error("capture options not received");
         return capturedOptions;
     }
+
+    const retryDraft = (): GaokaoImageEvidenceDraft => ({
+        file: fakeSelectedFile(), subject: "数学", templateId: "math_problem",
+        title: "同一题", knowledgeId: "math-knowledge-001",
+    });
+
+    test("independent confirmations and interrupted navigation reuse the first stable identity", async () => {
+        const h = setupManager(), opts = await optionsFor(h);
+        const first = await opts.onPlan(retryDraft());
+        const second = await opts.onPlan(retryDraft());
+        h.openFile.mockRejectedValueOnce(new Error("interrupted"));
+        await expect(opts.onCommit(first.plan)).rejects.toThrow(/打开失败/);
+        await expect(opts.onCommit(second.plan)).rejects.toThrow(/占用/);
+        randomUuid.mockReturnValue("ffffffff-ffff-ffff-ffff-ffffffffffff");
+        prepareMock.mockResolvedValue(makePrepared("数学", "reused_existing"));
+        const retry = await opts.onPlan({...retryDraft(), activate: true});
+        expect(retry.plan).toMatchObject({reuse: true, gaokaoId: "problem-math-123e4567e89b",
+            frontmatter: {status: "paused", tags: []}});
+        await opts.onCommit(retry.plan);
+        expect(h.vault.create).toHaveBeenCalledTimes(1);
+        expect(commitMock).toHaveBeenCalledTimes(1);
+        expect(h.openFile).toHaveBeenCalledTimes(2);
+        expectNoAuthorityWrites(h);
+        const key = (retry.plan as FrozenCapturePlan).notePath;
+        h.vault.contents.set(key, h.vault.contents.get(key) + "\n已改动");
+        await expect(opts.onCommit(retry.plan)).rejects.toThrow(/已改变/);
+    });
+
+    test("one image can represent separate subquestions, and an ordered multi-image question reuses one ID", async () => {
+        const h = setupManager(), opts = await optionsFor(h);
+        const draft = {...retryDraft(), position: "甲卷第1题（1）"};
+        const base = makePrepared("数学", "reused_existing");
+        const b = {...base, attachmentPath:base.attachmentPath.replace(base.sha256,"c".repeat(64)),sha256:"c".repeat(64)};
+        prepareMock.mockResolvedValue(base);
+        const one = await opts.onPlan(draft);
+        await opts.onCommit(one.plan);
+        randomUuid.mockReturnValue("ffffffff-ffff-ffff-ffff-ffffffffffff");
+        const next = {...draft, position: "甲卷第1题（2）", additionalFiles: [fakeSelectedFile()]};
+        prepareMock.mockResolvedValueOnce(base).mockResolvedValueOnce(b);
+        const pair = await opts.onPlan(next);
+        expect(pair.plan).toMatchObject({reuse:false, gaokaoId:"problem-math-ffffffffffff"});
+        await opts.onCommit(pair.plan);
+        prepareMock.mockResolvedValueOnce(base).mockResolvedValueOnce(b);
+        const again = await opts.onPlan(next);
+        expect(again.plan).toMatchObject({reuse:true, gaokaoId:"problem-math-ffffffffffff"});
+        await opts.onCommit(again.plan);
+        await expect(opts.onPlan({...next, additionalFiles:[]})).rejects.toThrow(/题位/);
+        await expect(opts.onPlan({...next, position:"a\nb"})).rejects.toThrow(/纯文字/);
+        expect(h.vault.create).toHaveBeenCalledTimes(2);
+        expectNoAuthorityWrites(h);
+    });
+
+    test("a recovered write with no index is re-indexed, historical identity collisions stop", async () => {
+        const h = setupManager(), opts = await optionsFor(h);
+        const draft = retryDraft();
+        const first = await opts.onPlan(draft);
+        h.dataManager.indexGaokaoFrontmatter.mockImplementationOnce(() => { throw Error("interrupted"); });
+        await expect(opts.onCommit(first.plan)).rejects.toThrow(/索引失败/);
+        prepareMock.mockResolvedValue(makePrepared("数学","reused_existing"));
+        const retry = await opts.onPlan(draft);
+        await opts.onCommit(retry.plan);
+        expect(h.dataManager.indexGaokaoFrontmatter).toHaveBeenCalledTimes(2);
+        const key = (retry.plan as FrozenCapturePlan).notePath;
+        await h.vault.create(key.replace(".md"," (2).md"),h.vault.contents.get(key)!);
+        await expect(opts.onPlan(draft)).rejects.toThrow(/不唯一/);
+        expectNoAuthorityWrites(h);
+    });
 
     test("exposes all six subject knowledge points and routes every canonical template", async () => {
         const harness = setupManager();
@@ -749,6 +826,7 @@ describe("Task 011 first-slice workflow orchestration", () => {
             subject: "数学",
             templateId: "math_problem",
             title: "不静默变化",
+            activate: true,
             knowledgeId: "math-knowledge-001",
         });
         randomUuid.mockReturnValue("ffffffff-ffff-ffff-ffff-ffffffffffff");

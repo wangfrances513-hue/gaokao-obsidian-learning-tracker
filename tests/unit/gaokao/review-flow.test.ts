@@ -139,3 +139,25 @@ test("T17 earlier due outranks Again; same due uses need and keeps full backlog"
     expect(plan.minimumRecommendedReviews).toHaveLength(2);
     expect(plan.remainingDueBacklog).toHaveLength(2);
 });
+
+import { createTodayEventReader } from "src/gaokao/review-flow";
+import { getLearningEventHistory } from "src/gaokao/learning-event";
+test("one global event pass, original order, validation precedence and independent histories", () => {
+    const examples = require("./event-inputs.cjs")() as { events:LearningEvent[],ids:string[],version:number }[];
+    expect(examples.length).toBe(467);
+    for (const { events, ids, version } of examples) {
+        let count=0;
+        const observed=new Proxy(events,{get(target,key,receiver){
+            if (typeof key==="string" && /^\d+$/.test(key)) count++;
+            return Reflect.get(target,key,receiver);
+        }});
+        const read=createTodayEventReader(observed,version);
+        for (const id of ids) {
+            const row=read(id);
+            expect(row.flow).toStrictEqual(deriveRoundState(events,id,version));
+            expect(row.events).toStrictEqual(getLearningEventHistory(events,id));
+            expect(row.events).not.toBe(read(id).events);
+        }
+        expect(count).toBe(events.length);
+    }
+});

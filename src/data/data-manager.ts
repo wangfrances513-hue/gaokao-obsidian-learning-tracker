@@ -8,7 +8,7 @@ import { NoteDataStoreAlgorithmOsr } from "src/data/data-store/notes-data-store/
 import { NotesDataStore } from "src/data/data-store/notes-data-store/notes-data-store";
 import { QuestionPostponementList } from "src/data/data-structures/card/questions/question-postponement-list";
 import { TopicPath } from "src/data/data-structures/deck/topic-path";
-import { ISRNoteTFile, SRNoteTFile, readRoundScheduleFrontmatter, receiptFromSchedule, scheduleFromReceipt } from "src/data/data-structures/file/note-file";
+import { ISRNoteTFile, readRoundScheduleFrontmatter, receiptFromSchedule, scheduleFromReceipt,SRNoteTFile } from "src/data/data-structures/file/note-file";
 import { PluginData } from "src/data/plugin-data";
 import { PluginDataManager } from "src/data/plugin-data-manager";
 import { SettingsUtil, SRSettings } from "src/data/settings";
@@ -28,8 +28,8 @@ import {
     RoundCommitIO, RoundTarget,
 } from "src/gaokao/gaokao-manager";
 import { LearningEvent, LearningEventInput, ReviewRating } from "src/gaokao/learning-event";
-import { GaokaoSubject } from "src/gaokao/schema";
 import { RoundCompletionInput, sameRoundData } from "src/gaokao/review-flow";
+import { GaokaoSubject } from "src/gaokao/schema";
 import { t } from "src/lang/helpers";
 import SRPlugin from "src/main";
 import { Note } from "src/note/note";
@@ -64,6 +64,7 @@ export class DataManager {
     public settingsManager: SettingsManager; // TODO: Refactor so that the plugin data manager and the settings manager are separate from the data manager
     private _osrCore: OsrCore | null = null;
     private _syncLock = false;
+    private vaultSyncFailed = false;
     public readonly gaokaoManager: GaokaoManager;
     private gaokaoReviewFeedbackProvider: GaokaoReviewFeedbackProvider | null = null;
     private readonly gaokaoReviewSubmissionGuard = new GaokaoSubmissionGuard();
@@ -121,6 +122,28 @@ export class DataManager {
         return this._syncLock;
     }
 
+    private intakeBusy = false;
+
+    async withImageIntake(task: () => Promise<void>): Promise<void> {
+        if (this.intakeBusy || this.todaySyncIssue || this.data.gaokao.pendingRoundCommit)
+            throw new Error("正在同步、写入或恢复，请完成后重新核对。");
+        this.intakeBusy = true;
+        try {
+            this.plugin.refreshGaokaoToday();
+            await task();
+        } finally {
+            this.intakeBusy = false;
+            this.plugin.refreshGaokaoToday();
+        }
+    }
+
+    get todaySyncIssue(): string | undefined {
+        if (this.intakeBusy) return "资料正在写入，请稍候。";
+        if (this._syncLock) return "正在同步，请稍候。";
+        if (this.vaultSyncFailed) return "同步失败，Today 暂无法核对权威排期；请重新同步。";
+        return undefined;
+    }
+
     /**
      * Loads the plugin data from the data.json from the plugin's folder.
      */
@@ -163,6 +186,7 @@ export class DataManager {
         this._syncLock = true;
 
         try {
+            this.plugin.refreshGaokaoToday();
             this.osrCore.loadInitialStateOfCore();
 
             const notes: TFile[] = this.plugin.app.vault.getMarkdownFiles();
@@ -182,8 +206,13 @@ export class DataManager {
             }
 
             await this.osrCore.finalizeLoad();
+            this.vaultSyncFailed = false;
+        } catch (error) {
+            this.vaultSyncFailed = true;
+            throw error;
         } finally {
             this._syncLock = false;
+            this.plugin.refreshGaokaoToday();
         }
     }
 
@@ -249,6 +278,7 @@ export class DataManager {
     }
 
     getGaokaoEntities() {
+        if (this.intakeBusy) throw Object.assign(new Error("资料正在写入。"), { reason: "busy" });
         return this.gaokaoManager.getEntities();
     }
 

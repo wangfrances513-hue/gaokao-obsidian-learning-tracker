@@ -316,6 +316,9 @@ export const GAOKAO_NOTE_TEMPLATES: readonly GaokaoNoteTemplateDefinition[] = [
 
 export interface GaokaoTemplateInput {
     roundFlow?: boolean;
+    activate?: boolean;
+    position?: string;
+    additionalEvidence?: readonly GaokaoImageBodyEvidence[];
     templateId: GaokaoNoteTemplateId;
     gaokaoId: string;
     title: string;
@@ -524,8 +527,8 @@ export function buildGaokaoNote(input: GaokaoTemplateInput): GeneratedGaokaoNote
                   ...(source === undefined ? {} : { source }),
                   difficulty: input.difficulty ?? "medium",
               }),
-        status: "active",
-        tags: [normalizeReviewTag(input.reviewTag)],
+        status: input.activate === false ? "paused" : "active",
+        tags: input.activate === false ? [] : [normalizeReviewTag(input.reviewTag)],
     };
     const frontmatter = mergeGaokaoTemplateFrontmatter(input.existingFrontmatter ?? {}, generated);
     const validation = validateGaokaoFrontmatter(frontmatter);
@@ -537,10 +540,17 @@ export function buildGaokaoNote(input: GaokaoTemplateInput): GeneratedGaokaoNote
     if (input.roundFlow) {
         for (const section of ["Source", "Prompt", "Cues", "Core Idea", "Error Boundaries", "Solution Skeleton", "Original Evidence", "Detailed Solution", "Deep Dive", "Variant Pool"]) {
             bodyParts.push(`## ${section}`);
-            if (section === "Source" && input.bodyEvidence) bodyParts.push(`[[${input.bodyEvidence.attachmentPath}]]`);
-            if (section === "Original Evidence" && input.bodyEvidence) {
-                const evidence = validateImageBodyEvidence(input.bodyEvidence.attachmentPath, input.bodyEvidence.sha256);
-                bodyParts.push(`![[${evidence.attachmentPath}]]`, `SHA-256: ${evidence.sha256}`);
+            if (!input.bodyEvidence) continue;
+            const images = [input.bodyEvidence, ...(input.additionalEvidence ?? [])];
+            if (section === "Source") {
+                for (const img of images) bodyParts.push("[[" + img.attachmentPath + "]]");
+                if (input.position) bodyParts.push("题目定位：" + input.position);
+            }
+            if (section === "Original Evidence") {
+                for (const img of images) {
+                    const evidence = validateImageBodyEvidence(img.attachmentPath, img.sha256);
+                    bodyParts.push("![[" + evidence.attachmentPath + "]]", "SHA-256: " + evidence.sha256);
+                }
             }
         }
     } else if (input.bodyEvidence !== undefined) {

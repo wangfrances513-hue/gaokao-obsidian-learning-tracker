@@ -162,3 +162,70 @@ describe("T19 T21 R1 material and target confirmation", () => {
         expect(GaokaoRoundChoiceModal.choose).not.toHaveBeenCalled();
     });
 });
+
+describe("Today independent prompt handoff", () => {
+    function setup() {
+        const file = Object.assign(new TFile(), { path: "Synthetic.md", basename: "Synthetic" });
+        const leaf = { openFile: jest.fn() };
+        const schedule = { due: "2000-01-01", interval: 2, ease: 250 };
+        const raw = "# Synthetic\n## Source\n[[annotated.pdf]]\n## Prompt\nWrite your own answer.\n**重点任务**：hidden focus\n## Cues\n- time\n- place\n- person\n## Detailed Solution\nhidden key";
+        const item = { entityId:"synthetic", path:file.path, subject:"生物", round:"R2", cycleRef:"c1", dueUnix: new Date(2000,0,1).getTime() };
+        const data = {
+            data:{ gaokao:{} }, isOsrCoreLoaded:()=>true,
+            resolveRoundTarget:async () => ({ entityId:item.entityId, path:file.path, schedule }),
+            resolveGaokaoEntity:()=>({path:file.path,entity:{subject:"生物"}}),
+            gaokaoManager:{getRoundState:()=>({ok:true,state:{round:"R2",cycleRef:"c1",tail:{schedule_after:schedule}}})},
+            getGaokaoEventHistory:():LearningEvent[]=>[], completeRound:jest.fn(),
+        };
+        const vault = { getAbstractFileByPath:()=>file, read:jest.fn(async()=>raw) };
+        const plugin = {register:jest.fn(), dataManager:data, app:{workspace:{activeLeaf:leaf},vault}};
+        const mgr = new GaokaoWorkflowManager(plugin as never);
+        const button = document.body.appendChild(document.createElement("button"));
+        const host = {leaf,current:jest.fn(()=>true),onLeave:jest.fn(),show:jest.fn((_text:string,_action:()=>Promise<void>)=>button)};
+        const open = () => mgr.openTodayPractice(item as never, host as never);
+        return { open, item, host, button, leaf, data, vault, raw };
+    }
+    beforeEach(() => jest.clearAllMocks());
+    afterEach(() => document.body.replaceChildren());
+
+    test("only the prepared text reaches the view, the normal result dialog waits for an attempt",async()=>{
+        const h=setup();
+        await h.open();
+        expect(h.host.show.mock.calls[0][0]).toBe("Write your own answer.");
+        expect(h.leaf.openFile).not.toHaveBeenCalled();
+        expect(GaokaoRoundResultModal).not.toHaveBeenCalled();
+        await h.host.show.mock.calls[0][1]();
+        expect(GaokaoRoundResultModal).toHaveBeenCalledTimes(1);
+        expect(h.data.completeRound).not.toHaveBeenCalled();
+    });
+
+    test.each(["changed text","left","removed","refresh","new round","pending receipt"])("cannot record after %s",async reason=>{
+        const h=setup();
+        await h.open();
+        if(reason==="changed text") h.vault.read.mockResolvedValue(h.raw+"\nnew");
+        if(reason==="left") h.host.onLeave.mock.calls[0][0]();
+        if(reason==="removed") h.button.remove();
+        if(reason==="refresh") h.host.current.mockReturnValue(false);
+        if(reason==="new round") Object.assign(h.data.gaokaoManager,{getRoundState:()=>({ok:true,state:{round:"R3",cycleRef:"c2"}})});
+        if(reason==="pending receipt") Object.assign(h.data.data.gaokao,{pendingRoundCommit:{}});
+        await h.host.show.mock.calls[0][1]();
+        expect(GaokaoRoundResultModal).not.toHaveBeenCalled();
+        expect(h.data.completeRound).not.toHaveBeenCalled();
+    });
+
+    test.each(["cycle","subject","path","pending","moved","due","embedded","image","marker"])("reject %s without editor fallback",async reason=>{
+        const h=setup();
+        if(reason==="cycle") h.item.cycleRef="old";
+        if(reason==="subject") h.item.subject="数学";
+        if(reason==="path") h.item.path="other.md";
+        if(reason==="pending") Object.assign(h.data.data.gaokao,{pendingRoundCommit:{}});
+        if(reason==="moved") h.host.current.mockReturnValue(false);
+        if(reason==="due") h.item.dueUnix+=86400000;
+        if(reason==="embedded") h.vault.read.mockResolvedValue(h.raw.replace("Write","![[x.pdf]] Write"));
+        if(reason==="image") h.vault.read.mockResolvedValue(h.raw.replace("Write","见下图 Write"));
+        if(reason==="marker") h.vault.read.mockResolvedValue(h.raw.replace("Write","提示：x\nWrite"));
+        await expect(h.open()).rejects.toThrow();
+        expect(h.host.show).not.toHaveBeenCalled();
+        expect(h.leaf.openFile).not.toHaveBeenCalled();
+    });
+});

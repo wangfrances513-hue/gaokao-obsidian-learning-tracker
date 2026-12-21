@@ -1,5 +1,6 @@
-import { App, MarkdownView, TFile, WorkspaceLeaf } from "obsidian";
+import { App, loadMathJax, MarkdownView, TFile, WorkspaceLeaf } from "obsidian";
 
+import { diagram, questionImages } from "src/gaokao/practice-surface";
 import { ReviewRound } from "src/gaokao/review-flow";
 
 export const ROUND_SECTIONS = [
@@ -25,7 +26,7 @@ export function inspectR1Text(text: string) {
 }
 
 /** Parse only; an unsafe body is never rendered as a fallback. */
-export function planRoundPresentation(text: string, title: string, round: "R2" | "R3"): PresentationPlanResult {
+export function planRoundPresentation(text: string, title: string, round: "R2" | "R3", textOnly = false): PresentationPlanResult {
     const fail = (issue: string): PresentationPlanResult => ({ ok: false, issue });
     const lines = text.split(/\r?\n/);
     let start = 0;
@@ -63,7 +64,40 @@ export function planRoundPresentation(text: string, title: string, round: "R2" |
     if (/!\[|<|>/.test(source.content)) return fail("Source 含嵌入或不明确标记，不能默认展开。");
     const shown = sections.find((section) => section.name === (round === "R2" ? "Prompt" : "Cues"));
     if (!shown?.content.trim()) return fail(`${round === "R2" ? "无答案 Prompt" : "Cues"} 缺失。`);
+    if (textOnly) {
+        // Only the dedicated plain-text reader can omit a single terminal coaching note.
+        const rows = shown.content.trim().split(/\r?\n/);
+        // A standalone transcription credit is not a reference to a required
+        // diagram. Remove only this provenance line, then validate the full task.
+        if (round === "R2" && /^\*\*课程原题（图[一二三四五六七八九十\d]+，按截图转写）\*\*$/.test(rows[0])) {
+            rows.shift();
+        }
+        if (round === "R2" && rows.length && /^[-+]?重点任务[：:]/.test(rows[rows.length - 1].replace(/[\s*_~`\u200b]+/g, ""))) {
+            rows.pop();
+        }
+        shown.content = rows.join("\n").trim();
+        const referencesFigure = /如[下右左上]?图|见[下右左上]?图|[下右左上]图|图[中甲乙丙丁一二三四]|图\s*[0-9①②③④]/.test(shown.content);
+        const hasTextFigure = round === "R2" && rows.some(line =>
+            /^(图形条件的无答案文字重建|无答案图形条件重建)[：:]\S/.test(line.replace(/[\s*_`]/g, "")));
+        const body = round === "R2" ? shown.content.replace(diagram, "题图") : shown.content;
+        const hasDiagram = body !== shown.content;
+        if (/无答案题面或现实作答任务|缺少可用|待补|待核|^\.{3}$|^…+$|[\u202a-\u202e\u2066-\u2069]|(?:solution|answer|hint)\s*[:：]|\\(?:href|url|style|class|cssId|require|html|unicode|includegraphics|newcommand|def)\b/im.test(body)) {
+            return fail("请核对独立材料。");
+        }
+        const embedded = /\[\[|!\[|\]\(|https?:|obsidian:|<|^\s*>|```/im.test(body.replace(/\$\$[\s\S]+?\$\$|\$[^$\n]+\$/g, ""));
+        if (!shown.content || embedded || (referencesFigure && !hasTextFigure && !hasDiagram)) {
+            return fail("本轮需核对题图或题面，暂不展示。");
+        }
+    }
+    // Folding can hide an entire section, never just one line of a prompt.
+    // A protected display must not rely on the reader ignoring the last line.
+    const labels = (title + "\n" + shown.content).replace(/[\s*_~\x60\u200b]+/g, "");
+    if (/(?:答案|提示|重点任务)[：:】\]]|参考答案|解析|故选/.test(labels)) {
+        return fail("当前材料含解答或教学标记，未打开原文。请先核对本轮净材料。");
+    }
+    const hasLink = /\[\[|\]\(|https?:|obsidian:/i;
     if (round === "R3") {
+        if (hasLink.test(shown.content)) return fail("Cues 含链接，未打开原文。");
         const cues = shown.content.trim().split(/\r?\n/).filter((line) => line.trim());
         if (cues.length < 3 || cues.length > 5 || cues.some((line) => !/^\s*[-*]\s+\S/.test(line) || line.length > 80)) {
             return fail("Cues 需要 3–5 行短关键词列表；请人工补充，不自动生成答案。");
@@ -71,7 +105,25 @@ export function planRoundPresentation(text: string, title: string, round: "R2" |
         if (/!\[|<|>/.test(shown.content)) return fail("Cues 含不明确嵌入。");
     }
     if (round === "R2" && /<\/?(?:iframe|script|img|video|audio|details)|```/.test(shown.content)) return fail("Prompt 含不能确认安全的动态或代码区块。");
-    return { ok: true, plan: { rootLine, sections, openLines: [rootLine, source.line, shown.line] } };
+    const openLines = textOnly ? [shown.line] : hasLink.test(source.content)
+        ? [rootLine, shown.line]
+        : [rootLine, source.line, shown.line];
+    return { ok: true, plan: { rootLine, sections, openLines } };
+}
+
+export function practiceText(text: string, title: string, round: "R2" | "R3"): string | null {
+    const result = planRoundPresentation(text, title, round, true);
+    if (!result.ok) return null;
+    return result.plan.sections.find(part => part.name === (round === "R2" ? "Prompt" : "Cues"))?.content || null;
+}
+
+export interface PracticeHost {
+    leaf: WorkspaceLeaf;
+    current: () => boolean;
+    onLeave: (release: () => void) => void;
+    close?: () => void;
+    invalidate?: () => void;
+    show: (text: string, onAttempt: () => Promise<void>, images?: Blob[]) => HTMLElement;
 }
 
 interface PresentationSession {
@@ -81,6 +133,7 @@ interface PresentationSession {
     file: TFile;
     text: string;
     action: HTMLElement;
+    practice?: PracticeHost;
 }
 
 /** Native folding candidate. First-frame/image/leaf behavior still requires G4 observation. */
@@ -88,6 +141,21 @@ export class RoundPresentation {
     private readonly sessions = new Map<WorkspaceLeaf, PresentationSession>();
 
     constructor(private readonly app: App) {}
+
+    async openPractice(host: PracticeHost, file: TFile, text: string, entityId: string, cycleRef: string,
+        round: "R2" | "R3", onAttempt: () => Promise<void>): Promise<void> {
+        const material = practiceText(text, file.basename, round);
+        if (!material) throw new Error("请先核对必要题图或本轮材料。未打开含解答的原页。");
+        const images = await questionImages(this.app, material);
+        if (material.includes("$")) await loadMathJax();
+        if (!host.current() || this.app.workspace.activeLeaf !== host.leaf) throw new Error("当前页面已变化。");
+        this.sessions.get(host.leaf)?.action.remove();
+        const action = host.show(material, onAttempt, images);
+        this.sessions.set(host.leaf, { entityId, cycleRef, round, file, text, action, practice: host });
+        host.onLeave(() => {
+            if (this.sessions.get(host.leaf)?.practice === host) this.sessions.delete(host.leaf);
+        });
+    }
 
     async open(
         file: TFile, entityId: string, cycleRef: string, round: "R2" | "R3",
@@ -98,13 +166,13 @@ export class RoundPresentation {
         if (parsed.ok === false) throw new Error(parsed.issue);
         const leaf = this.app.workspace.getLeaf();
         const previous = this.sessions.get(leaf);
-        if (previous?.entityId === entityId && previous.cycleRef === cycleRef &&
+        if (previous?.entityId === entityId && previous.cycleRef === cycleRef && previous.round === round &&
             previous.text === text && leaf.view instanceof MarkdownView && leaf.view.file === file) return;
         // Conceal the leaf's existing view host before openFile can render a different MarkdownView.
         const host = leaf.view.containerEl.parentElement;
         if (!host) throw new Error("无法隔离当前 leaf 的显示容器，未打开正文。");
         const visibility = host.style.visibility;
-        host.style.visibility = "hidden";
+        host.setCssProps({ visibility: "hidden" });
         let ready = false;
         try {
             previous?.action.remove();
@@ -129,29 +197,33 @@ export class RoundPresentation {
             ready = true;
         } finally {
             if (!ready) await leaf.setViewState({ type: "empty" });
-            host.style.visibility = visibility;
+            host.setCssProps({ visibility });
         }
     }
 
-    async assertReady(entityId: string, cycleRef: string | null): Promise<void> {
+    async assertReady(entityId: string, cycleRef: string | null, round: ReviewRound): Promise<void> {
         const leaf = this.app.workspace.activeLeaf;
         const session = leaf && this.sessions.get(leaf);
-        if (!session || session.entityId !== entityId || session.cycleRef !== cycleRef ||
-            !(leaf.view instanceof MarkdownView) || leaf.view.file !== session.file ||
-            leaf.view.getMode() !== "source" || leaf.view.editor.getValue() !== session.text ||
-            await this.app.vault.read(session.file) !== session.text) {
+        if (session?.practice) await questionImages(this.app, practiceText(session.text, session.file.basename, round === "R2" ? "R2" : "R3") ?? "");
+        if (!session || session.entityId !== entityId || session.cycleRef !== cycleRef || session.round !== round ||
+            await this.app.vault.read(session.file) !== session.text ||
+            this.app.workspace.activeLeaf !== leaf || this.sessions.get(leaf) !== session ||
+            (session.practice
+                ? !session.practice.current() || !session.action.isConnected
+                : !(leaf.view instanceof MarkdownView) || leaf.view.file !== session.file ||
+                  leaf.view.getMode() !== "source" || leaf.view.editor.getValue() !== session.text)) {
             throw new Error("本轮展示会话已失效或窗格/内容改变，请重新准备展示。");
         }
     }
 
     clear(entityId: string): void {
         for (const [leaf, session] of this.sessions) {
-            if (session.entityId === entityId) { session.action.remove(); this.sessions.delete(leaf); }
+            if (session.entityId === entityId) { session.practice?.close?.(); session.action.remove(); this.sessions.delete(leaf); }
         }
     }
 
     dispose(): void {
-        for (const session of this.sessions.values()) session.action.remove();
+        for (const session of this.sessions.values()) { session.practice?.close?.(); session.action.remove(); }
         this.sessions.clear();
     }
 }
