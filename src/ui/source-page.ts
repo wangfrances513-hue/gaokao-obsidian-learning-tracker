@@ -66,6 +66,25 @@ export async function openPage(
             if (cancel.signal.aborted || !stillHere()) break;
             const panel = dest.view.containerEl;
             const actual = Number(panel.querySelector<HTMLInputElement>(".pdf-page-input")?.value);
+            // A short page can share the viewport with several complete neighbours.
+            // The page field follows the native viewer's current page, not the centre.
+            const native = (
+                dest.view as unknown as {
+                    viewer?: {
+                        child?: {
+                            pdfViewer?: {
+                                pdfViewer?: {
+                                    container: HTMLElement;
+                                    currentPageNumber: number;
+                                    pagesCount: number;
+                                };
+                            };
+                        };
+                    };
+                }
+            ).viewer?.child?.pdfViewer?.pdfViewer;
+            const bound =
+                native && native.container === panel.querySelector(".pdf-viewer-container");
             const canvas = panel.querySelector<HTMLCanvasElement>(
                 '.page[data-page-number="' + wanted + '"] canvas',
             );
@@ -77,7 +96,7 @@ export async function openPage(
                 rect.left < box.right &&
                 Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top + 64) >
                     Math.min(90, rect.height * 0.45);
-            if (actual === wanted && visible) {
+            if (actual === wanted && visible && (!bound || native.currentPageNumber === wanted)) {
                 wrong = 0;
                 if (++stable >= 6 && performance.now() - start > 820) {
                     verified = true;
@@ -99,6 +118,23 @@ export async function openPage(
                     );
                     if (sheet && sheet.clientHeight > 0) {
                         corrected = true;
+                        if (
+                            bound &&
+                            native.container.contains(sheet) &&
+                            native.currentPageNumber === actual &&
+                            Number.isSafeInteger(wanted) &&
+                            wanted > 0 &&
+                            wanted <= native.pagesCount
+                        ) {
+                            // Select the page through PDF.js. Never assign the toolbar value.
+                            // Keep the post-navigation field and canvas checks even on failure.
+                            try {
+                                native.currentPageNumber = wanted;
+                            } catch {
+                                break;
+                            }
+                            continue;
+                        }
                         sheet.scrollIntoView({
                             block: sheet.clientHeight < box.height - 64 ? "center" : "start",
                             inline: "nearest",

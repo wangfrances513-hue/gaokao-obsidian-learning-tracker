@@ -18,9 +18,13 @@ The release targets **Obsidian desktop**. The current package was exercised on m
 4. In Obsidian, review the plugin source and trust settings. Enable **GAOKAO Learning Tracker** under Community plugins when you are ready. Earlier versions may appear as **Spaced Repetition**.
 5. Reopen the vault and search the command palette for `GAOKAO: Open Today`. Follow the [first session](start.md). If a busy, partial or recovery message appears, resolve it first.
 
+## Testing a source build
+
+Use a [clean build](development.md) in a disposable vault with synthetic notes and a separate app profile. The source build keeps the public plugin ID and version string. Record the commit and the hashes of all three files to distinguish it from the release. Do not put the optional development tools in the plugin directory.
+
 ## Upgrade an existing GAOKAO installation
 
-Wait until all writes finish. Close Obsidian and preserve the entire vault, including the plugin directory, its current `data.json` and attachments. Verify the new files against the [checksums](../releases/0.1.0-rc.1-gaokao.3-artifacts.json). On macOS run `shasum -a 256 main.js manifest.json styles.css` in the extracted directory.
+Wait until all writes finish. Close Obsidian and preserve the entire vault, including the plugin directory, its current `data.json` and attachments. Match the checksums to the version you downloaded. The [published checksums for gaokao.3](../releases/0.1.0-rc.1-gaokao.3-artifacts.json) apply only to that release. On macOS run `shasum -a 256 main.js manifest.json styles.css` in the extracted directory.
 
 Replace only the three release files together. Keep your data and settings. After reopening, verify the commands, an existing record, its current review state and a source link. An installation managed by a separate pinned release process must use that process instead.
 

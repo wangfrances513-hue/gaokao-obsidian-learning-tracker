@@ -25,9 +25,30 @@ Label any generated exercise as synthetic. Do not infer a grade, a
 completed review or mastery. Do not write to my vault or change dates.
 ```
 
+## Choose the kind of help
+
+Describe the task in your own words. These optional labels organize a conversation. The plugin has no commands for them.
+
+| Label | Request                                           | Stopping point                                                                                                    |
+| ----- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| A1    | Explain one idea, symbol or part of a screenshot. | Point to the relevant condition and try one step.                                                                 |
+| A2    | Plan a lesson around the skill you need.          | Pick the essential examples, what prior work lets you skip and what can wait. Complete one continuous paper task. |
+| A3    | Diagnose one attempt.                             | Compare the original work with the question. Identify the first unsupported step and retry it.                    |
+| A4    | Practice a set, module or timed paper.            | Keep the paper order, shared passages and necessary diagrams. Check answers only after the attempt.               |
+| A5    | Help with a due review.                           | Follow the [current round](review.md#hand-off-a-review) and check its receipt once.                               |
+| B     | Stop or pause.                                    | Retain the last independent step, help received, unresolved point and first action next time.                     |
+
+Choose help from the latest request and the work for this task. Stop on a pause request. If a learner asks only about a symbol, explain it in context. For a lesson, check the needed prerequisite, demonstrate one transition and leave a complete paper task. For a submitted solution, check the first disputed step against the actual conditions. If the learner needs a different explanation, change the representation or narrow the task. Keep requested explanations separate from independent attempts. Mark generated practice as synthetic and any assisted response as assisted. Verify unaided work on a different, clean item before drawing conclusions about transfer. A short diagnostic cannot establish a full-paper score.
+
 ### A worked session plan
 
 With 15 minutes and the [moving vertex exercise](examples/moving-vertex.md), spend two minutes identifying the domain, eight making a paper attempt and five checking your reasoning. These are suggested time boxes. Record only the time you actually spent. For a cue-only attempt, share only the prepared Cues.
+
+## Share useful feedback
+
+Keep the original attempt and any hints private. Separate what the learner reported, what was visible, what help was given and what they later did independently. Leave unknown outcomes open. Several observations of the same interruption describe one incident.
+
+For a product issue, identify the blocked step, what still worked and the smallest [synthetic reproduction](development.md#reporting-issues). Compare the same case before and after a change. A teaching observation alone cannot establish a software defect or a successful fix.
 
 ## Draft a reusable note
 
