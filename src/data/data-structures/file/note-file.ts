@@ -3,11 +3,21 @@ import { FileManager, HeadingCache, MetadataCache, TFile, Vault } from "obsidian
 
 import { ALLOWED_DATE_FORMATS, PREFERRED_DATE_FORMAT } from "src/data/constants";
 import { ISRFile, SRTFile } from "src/data/data-structures/file/sr-file";
+import type { reviewIdentity } from "src/gaokao/gaokao-manager";
 import { isRoundScheduleReceipt, RoundScheduleReceipt } from "src/gaokao/learning-event";
 import { sameRoundData } from "src/gaokao/review-flow";
+import { validateGaokaoFrontmatter } from "src/gaokao/schema";
 import { RepItemScheduleInfo } from "src/scheduling/algorithms/base/rep-item-schedule-info";
 import { RepItemScheduleInfoOsr } from "src/scheduling/algorithms/osr/rep-item-schedule-info-osr";
 import { formatDate } from "src/utils/dates";
+
+export class StaleReviewError extends Error {}
+
+function applySchedule(frontmatter: Record<string, unknown>, after: RoundScheduleReceipt): void {
+    frontmatter["sr-due"] = after.due;
+    frontmatter["sr-interval"] = after.interval;
+    frontmatter["sr-ease"] = after.ease;
+}
 
 /**
  * Represents a file from the Obsidian vault with some additional functionality for scheduling data.
@@ -93,10 +103,38 @@ export class SRNoteTFile extends SRTFile implements ISRNoteTFile {
             if (!sameRoundData(readRoundScheduleFrontmatter(frontmatter), expected)) {
                 throw new Error("写入当下 sr-* 已发生变化；未覆盖。");
             }
-            frontmatter["sr-due"] = after.due;
-            frontmatter["sr-interval"] = after.interval;
-            frontmatter["sr-ease"] = after.ease;
+            applySchedule(frontmatter, after);
         });
+    }
+
+    /** Ordinary notes must still be ordinary, even when the metadata cache lags. */
+    matchesReviewTarget(selected: ReturnType<typeof reviewIdentity>, frontmatter: Record<string, unknown>): boolean {
+        const live = validateGaokaoFrontmatter(frontmatter);
+        if (this.path !== selected.path || live.kind !== selected.status) return false;
+        if (live.kind !== "valid") return live.kind === "ordinary";
+        return live.entity.gaokao_id === selected.id && live.entity.subject === selected.subject &&
+            live.entity.entity_type === selected.type && live.entity.status === selected.state;
+    }
+
+    async commitLegacyReview(
+        before: RepItemScheduleInfo | null,
+        calculate: () => RepItemScheduleInfo,
+        current: (frontmatter: Record<string, unknown>) => boolean,
+    ): Promise<RepItemScheduleInfo> {
+        const expected = before && receiptFromSchedule(before);
+        let result: RepItemScheduleInfo;
+        await this.fileManager.processFrontMatter(this.tfile, (frontmatter: Record<string, unknown>) => {
+            let actual: RoundScheduleReceipt | null;
+            try { actual = readRoundScheduleFrontmatter(frontmatter); }
+            catch { throw new StaleReviewError("排期不完整或已损坏，未写入。"); }
+            if (!current(frontmatter) || !sameRoundData(actual, expected)) {
+                throw new StaleReviewError("写入时复习目标或排期已变更，未覆盖。请重新核对。");
+            }
+            result = calculate();
+            applySchedule(frontmatter, receiptFromSchedule(result));
+        });
+        if (!result) throw new Error("未收到排期写入回调。");
+        return result;
     }
 
     /**

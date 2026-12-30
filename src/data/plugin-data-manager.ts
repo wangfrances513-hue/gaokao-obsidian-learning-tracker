@@ -101,14 +101,26 @@ export class PluginDataManager {
     }
 
     /** All event, settings and buryList saves share this queue. No caller saves data.json directly. */
-    async withGaokaoTransaction<T>(operation: (transaction: GaokaoDataTransaction) => Promise<T>): Promise<T> {
+    async withGaokaoTransaction<T>(
+        operation: (transaction: GaokaoDataTransaction) => Promise<T>,
+        watchNote?: (path: string) => () => void,
+    ): Promise<T> {
         return await this.enqueue(async () => {
             await this.assertDiskGaokao();
             const manager = this;
             return await operation({
                 get data() { return cloneData(manager.confirmedGaokao); },
-                save: async (next) => {
+                save: async (next, target) => {
                     await this.assertDiskGaokao();
+                    if (target) {
+                        // Reading the note can yield to an external data.json update.
+                        // Compare both sides again, without another async note read.
+                        // A pending receipt or the last event can belong to a different note.
+                        const checkNote = watchNote?.(target.path);
+                        await target.verify();
+                        await this.assertDiskGaokao();
+                        checkNote?.();
+                    }
                     await this.saveInsideLock(this.loadGaokaoData(next));
                 },
             });

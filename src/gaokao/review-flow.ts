@@ -1,10 +1,17 @@
 /* eslint-disable camelcase -- Persisted event field names follow the v0.2 contract. */
 
 import {
-    getLearningEventHistory, isRoundEvidence, isRoundScheduleReceipt, LearningEvent, LearningEventType,
-    ReviewRating, RoundEvidence, RoundScheduleReceipt, validateLearningEventInput,
+    copyLearningEvent, getLearningEventHistory, isRoundEvidence, isRoundScheduleReceipt,
+    isRoundTime, isStoredRoundEvidence, LearningEvent, LearningEventType, ReviewRating,
+    RoundEvidence, RoundScheduleReceipt, validateLearningEventInput,
 } from "src/gaokao/learning-event";
 import { ReviewResponse } from "src/scheduling/algorithms/base/repetition-item";
+
+// Frontmatter is rewritten by the scheduler. The reviewed Markdown must
+// remain identical, including every source, prompt and cue.
+export function reviewBody(text: string): string {
+    return text.replace(/^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)\r?\n/, "");
+}
 
 export type ReviewRound = "R1" | "R2" | "R3" | "R4" | "R5";
 export const ROUND_EVENT_TYPE: Readonly<Record<ReviewRound, LearningEventType>> = {
@@ -111,7 +118,7 @@ export function createTodayEventReader(events: readonly LearningEvent[], version
         }
         bucket.history.push(event);
         // Include ordinary and later activities, just like the full-history check.
-        if (isRoundEvidence(event.evidence)) {
+        if (isStoredRoundEvidence(event.evidence)) {
             const key = evidenceKey(event.evidence);
             bucket.counts.set(key, 1 + (bucket.counts.get(key) ?? 0));
         }
@@ -130,6 +137,15 @@ export function deriveRoundState(
     events: readonly LearningEvent[], entityId: string, version: number = 2,
 ): RoundStateResult {
     return resolveFlow(events, entityId, version);
+}
+
+// Stored receipts retain the original millisecond replay contract.
+export function clockIssue(timestamp: string, tail: LearningEvent | null, stored = false): string | null {
+    if (!stored && !isRoundTime(timestamp)) return "请核对提交时间、日期和时区。";
+    return tail && (stored ? Date.parse(timestamp) < Date.parse(tail.timestamp)
+        : compareActivityTime(timestamp, tail.timestamp) < 0)
+        ? "当前提交时间早于上次记录。请核对系统日期、时间和时区，校正后重新提交。"
+        : null;
 }
 
 function resolveFlow(
@@ -155,7 +171,7 @@ function resolveFlow(
     const successors = new Map<string | null, LearningEvent>();
     for (const event of flow) {
         if (!event.event_id || !Number.isFinite(Date.parse(event.timestamp)) ||
-            validateLearningEventInput(event).length) return fail("流程事件字段无效。");
+            validateLearningEventInput(event, "stored").length) return fail("流程事件字段无效。");
         const ref = event.cycle_ref;
         if (ref === undefined || successors.has(ref)) return fail("流程前驱不明确或存在分叉。");
         if (ref !== null) {
@@ -173,15 +189,20 @@ function resolveFlow(
     while (current) {
         if (visited.has(current.event_id)) return fail("流程存在循环引用。");
         if (current.event_type !== ROUND_EVENT_TYPE[round]) return fail("事件类型与当前行动不符。");
-        if (tail && Date.parse(current.timestamp) < Date.parse(tail.timestamp)) return fail("流程时间顺序不明确。");
+        const chronology = clockIssue(current.timestamp, tail, true);
+        if (chronology) return fail(chronology);
         if (round === "R4" || round === "R5") {
             const { evidence, timestamp, event_id: currentId } = current;
+            // All v2 readers must be able to replay the persisted chain. Older
+            // readers resolve adjacent events only to whole milliseconds.
+            if (evidence && tail && Date.parse(evidence.performed_at) <= Date.parse(tail.timestamp))
+                return fail("活动与上次记录的毫秒时间未分开，请核实原始时间。");
             // checkEvidence validates this activity before testing multiplicity.
             // Global ID uniqueness guarantees exactly one self contribution.
-            const issue = index
-                ? checkEvidence(evidence, round, tail, timestamp, (key) => (index.counts?.get(key) ?? 0) > 1)
-                : evidenceIssue(evidence, round, tail, timestamp,
-                    events.filter((event) => event.entity_id === entityId && event.event_id !== currentId));
+            const issue = checkEvidence(evidence, round, tail, timestamp, (key) => index
+                ? (index.counts?.get(key) ?? 0) > 1
+                : events.some(event => event.entity_id === entityId && event.event_id !== currentId &&
+                    isStoredRoundEvidence(event.evidence) && evidenceKey(event.evidence) === key));
             if (issue) return fail(issue);
         } else if (current.evidence !== undefined) return fail("R1–R3 不接受现实训练替代证据。");
         if (current.duration_minutes !== undefined &&
@@ -192,28 +213,46 @@ function resolveFlow(
         current = successors.get(current.event_id);
     }
     if (visited.size !== flow.length) return fail("存在无法到达的流程事件。");
-    return { ok: true, state: { round, cycleRef: tail?.event_id ?? null, tail } };
+    return { ok: true, state: { round, cycleRef: tail?.event_id ?? null, tail: tail && copyLearningEvent(tail) } };
 }
 
-function evidenceKey(evidence: RoundEvidence): string {
-    return `${evidence.ref.trim().replace(/\s+/g, " ")}\n${Date.parse(evidence.performed_at)}`;
+function evidenceKey(evidence: RoundEvidence, visibleOnly = false): string {
+    // New attempts cannot reuse a location by inserting invisible format controls.
+    // Keep stored events byte-for-byte intact and replay their original comparison.
+    const ref = visibleOnly ? evidence.ref.replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, "") : evidence.ref;
+    return `${ref.trim().replace(/\s+/g, " ")}\n${Date.parse(evidence.performed_at)}`;
 }
 
 export function evidenceIssue(
     evidence: RoundEvidence | undefined, round: ReviewRound, tail: LearningEvent | null,
     timestamp: string, history: readonly LearningEvent[],
 ): string | null {
-    return checkEvidence(evidence, round, tail, timestamp, (key) =>
-        history.some((event) => isRoundEvidence(event.evidence) && evidenceKey(event.evidence) === key));
+    if (!isRoundEvidence(evidence)) return "请填写可见的题卷位置，核对实际日期、时间和时区。";
+    // New writes must respect the full submitted precision. Keep old receipts readable.
+    if (compareActivityTime(evidence.performed_at, timestamp) > 0) {
+        return "活动必须发生在本周期建立之后、提交之前。";
+    }
+    const key = evidenceKey(evidence, true);
+    return checkEvidence(evidence, round, tail, timestamp, () =>
+        history.some((event) => isStoredRoundEvidence(event.evidence) && evidenceKey(event.evidence, true) === key));
+}
+
+function compareActivityTime(left: string, right: string): number {
+    const delta = Date.parse(left) - Date.parse(right);
+    if (delta !== 0) return delta;
+    const remainder = (value: string) =>
+        (/\.(\d+)/.exec(value)?.[1] ?? "").slice(3).replace(/0+$/, "");
+    const a = remainder(left), b = remainder(right);
+    return a === b ? 0 : a < b ? -1 : 1;
 }
 
 function checkEvidence(
     evidence: RoundEvidence | undefined, round: ReviewRound, tail: LearningEvent | null,
     timestamp: string, repeated: (key: string) => boolean,
 ): string | null {
-    if (!isRoundEvidence(evidence) || !tail) return "缺少真实题/卷、作答位置或明确发生时间。";
+    if (!isStoredRoundEvidence(evidence) || !tail) return "缺少真实题/卷、作答位置或明确发生时间。";
     const occurred = Date.parse(evidence.performed_at);
-    if (occurred <= Date.parse(tail.timestamp) || occurred > Date.parse(timestamp)) {
+    if (compareActivityTime(evidence.performed_at, tail.timestamp) <= 0 || occurred > Date.parse(timestamp)) {
         return "活动必须发生在本周期建立之后、提交之前。";
     }
     if (round === "R4" && evidence.mode !== undefined) return "R4 不保存考试模式。";
@@ -228,28 +267,30 @@ export function completionIssue(
     input: RoundCompletionInput, state: RoundState, history: readonly LearningEvent[], timestamp: string,
 ): string | null {
     if (state.cycleRef !== input.expectedCycleRef) return "该会话周期已改变，请重新查看当前行动。";
-    if (!input.actionConfirmed) return "请先完成并确认本轮真实行动。";
+    const chronology = clockIssue(timestamp, state.tail);
+    if (chronology) return chronology;
+    if (input.actionConfirmed !== true) return "请先完成并确认本轮真实行动。";
     if (input.userRating !== undefined && !["again", "hard", "good", "easy"].includes(input.userRating)) return "评分无效。";
-    if (state.round === "R1" && (!input.subjectConfirmed || !input.sourceConfirmed || !input.originalRetained)) {
+    if (state.round === "R1" && (input.subjectConfirmed !== true || input.sourceConfirmed !== true || input.originalRetained !== true)) {
         return "R1 需要确认学科、目标、已关联的可读来源及原件保留。";
     }
-    if ((state.round === "R2" || state.round === "R3") && !input.presentationConfirmed) {
+    if ((state.round === "R2" || state.round === "R3") && input.presentationConfirmed !== true) {
         return "本轮展示尚未确认就绪，请先完成展示与实际尝试。";
     }
     if (state.round === "R4" || state.round === "R5") {
-        if (!input.unregisteredActivityConfirmed) return "仅可登记本周期内尚未入账的真实活动一次。";
+        if (input.unregisteredActivityConfirmed !== true) return "仅可登记本周期内尚未入账的真实活动一次。";
         const issue = evidenceIssue(input.evidence, state.round, state.tail, timestamp, history);
         if (issue) return issue;
         if (state.round === "R5") {
-            if (!input.resultChecked) return "请先完成真实作答并核对结果；失败也可如实记录。";
-            if (input.evidence?.mode === "mixed" && (!input.noModelHint || !input.fullPaperLimitConfirmed)) {
+            if (input.resultChecked !== true) return "请先完成真实作答并核对结果；失败也可如实记录。";
+            if (input.evidence?.mode === "mixed" && (input.noModelHint !== true || input.fullPaperLimitConfirmed !== true)) {
                 return "Mixed 需要真实整卷限时，以及作答前未获得对应模型提示的确认。";
             }
-            if (input.evidence?.mode === "isolated" && !input.isolatedConfirmed) return "请确认本次实际满足专项验证条件。";
+            if (input.evidence?.mode === "isolated" && input.isolatedConfirmed !== true) return "请确认本次实际满足专项验证条件。";
         }
     } else if (input.evidence !== undefined) return "本轮不接受现实训练替代证据。";
     if (input.durationMinutes !== undefined &&
-        (state.round !== "R5" || input.evidence?.mode !== "isolated" || !input.speedVerification ||
+        (state.round !== "R5" || input.evidence?.mode !== "isolated" || input.speedVerification !== true ||
         !Number.isFinite(input.durationMinutes) || input.durationMinutes < 0)) return "只有明确的 R5 专项速度验证可记录事后单题用时。";
     return null;
 }
@@ -267,7 +308,7 @@ export function isPendingRoundCommit(value: unknown): value is PendingRoundCommi
     return !!pending.event && typeof pending.event.event_id === "string" &&
         pending.event.event_id.length > 0 && hasCycleRef(pending.event) &&
         Number.isFinite(Date.parse(pending.event.timestamp)) &&
-        validateLearningEventInput(pending.event).length === 0 &&
+        validateLearningEventInput(pending.event, "stored").length === 0 &&
         typeof pending.event.source_path === "string" &&
         (pending.schedule_before === null || isRoundScheduleReceipt(pending.schedule_before));
 }

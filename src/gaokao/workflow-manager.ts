@@ -2,12 +2,13 @@
 
 import { normalizePath, Notice, TFile, TFolder } from "obsidian";
 
+import { buildCaptureNote, confirmCapture, GaokaoImageCapturePlan } from "src/gaokao/capture-plan";
 import {
     formatEventConfirmation,
     GaokaoFeedback,
     GaokaoSubmissionGuard,
 } from "src/gaokao/feedback";
-import { RoundTarget } from "src/gaokao/gaokao-manager";
+import { reviewIdentity, RoundRecoveryChoice, RoundTarget } from "src/gaokao/gaokao-manager";
 import {
     assertGaokaoImageFolderState,
     calculateGaokaoImageSha256,
@@ -23,14 +24,13 @@ import {
     revalidatePreparedGaokaoImageEvidence,
     rollbackGaokaoImageAttachment,
 } from "src/gaokao/image-evidence";
-import { buildCaptureNote, confirmCapture, GaokaoImageCapturePlan } from "src/gaokao/capture-plan";
 import { findCapture } from "src/gaokao/intake-identity";
 import { LearningEventType, ReviewRating } from "src/gaokao/learning-event";
 import { paperSurface, reportPaperResult } from "src/gaokao/practice-surface";
 import { RoundCompletionInput, RoundState, sameRoundData } from "src/gaokao/review-flow";
 import type { PracticeHost } from "src/gaokao/review-presentation";
 import { inspectR1Text, RoundPresentation } from "src/gaokao/review-presentation";
-import { GaokaoEntity, GaokaoSubject } from "src/gaokao/schema";
+import { GAOKAO_SUBJECTS, GaokaoSubject } from "src/gaokao/schema";
 import type { TodayPlanItem } from "src/gaokao/today-planner";
 import {
     buildGaokaoNote,
@@ -426,23 +426,32 @@ export class GaokaoWorkflowManager {
     async recordLearningEventForCurrentNote(): Promise<void> {
         const current = this.getCurrentGaokaoEntity();
         if (!current) return;
+        // Bind the command before its first dialog, including the mutable TFile path.
+        const { file, identity } = current;
+        const stillSelected = () => {
+            if (this.plugin.app.workspace.getActiveFile() === file &&
+                this.plugin.app.vault.getAbstractFileByPath(identity.path) === file &&
+                sameRoundData(identity, reviewIdentity(file.path, this.plugin.dataManager.inspectGaokaoFile(file)))) return true;
+            new Notice("记录目标已改变，请返回原笔记核对。");
+            return false;
+        };
         const choice = await GaokaoRoundChoiceModal.choose(this.plugin.app, "GAOKAO 记录", "完成本轮与普通历史记录分别提交；普通记录不推进 Round。", [
             ["round", "完成本轮（评分可不选）"], ["ordinary", "仅记录普通历史事件"],
         ]);
-        if (choice === null) return;
-        if (choice === "round") { await this.openRoundEntry(current.entity.gaokao_id); return; }
-        const guardKey = `manual-event:${current.entity.gaokao_id}`;
+        if (choice === null || !stillSelected()) return;
+        if (choice === "round") { await this.openRoundEntry(identity.id); return; }
+        const guardKey = `manual-event:${identity.id}`;
         const guarded = await this.submissionGuard.run(guardKey, async () => {
             const eventType = await GaokaoEventTypeModal.choose(this.plugin.app);
-            if (eventType === null) return;
+            if (eventType === null || !stillSelected()) return;
             const feedback = await GaokaoFeedbackModal.capture(this.plugin.app, {
-                notePath: current.file.path,
+                notePath: identity.path,
                 visibleRating: this.getEventTypeLabel(eventType),
                 context: "manual",
             });
-            if (feedback === null) return;
+            if (feedback === null || !stillSelected()) return;
 
-            const result = await this.plugin.dataManager.recordGaokaoLearningEvent(current.file, {
+            const result = await this.plugin.dataManager.recordGaokaoLearningEvent(file, {
                 event_type: eventType,
                 ...feedback,
             });
@@ -624,11 +633,31 @@ export class GaokaoWorkflowManager {
 
     async showRoundRecovery(): Promise<void> {
         const recovery = await this.plugin.dataManager.inspectRoundRecovery();
-        const choices: [string, string][] = recovery.position === "before" ? [["continue", "继续原候选（不重新评分）"]]
-            : recovery.position === "after" || recovery.position === "committed" ? [["record", "仅完成固定 ID 的记录核对"]] : [];
-        const choice = await GaokaoRoundChoiceModal.choose(this.plugin.app, "未确认提交", recovery.issue, choices);
-        if (!choice || !recovery.pending) return;
-        const result = await this.plugin.dataManager.recoverRound(recovery.pending.event.event_id, choice as "continue" | "record");
+        const { pending, verify, position } = recovery;
+        let choice: RoundRecoveryChoice;
+        if (verify && pending) {
+            // A restart loses the subject. Ask for the original subject independently of the live value.
+            const { event } = pending;
+            const detail = [recovery.issue, verify.round, event.timestamp, event.entity_id, event.source_path,
+                event.evidence?.ref, event.evidence?.performed_at,
+                "请核对原活动、题位和当前目标。确认一致后，选择原活动的学科。无法核实请取消，保留待核记录。"].filter(Boolean);
+            const action = verify.action === "continue" ? "继续原候选，不重新评分" : "仅核对固定记录";
+            const originalSubject = await GaokaoRoundChoiceModal.choose(this.plugin.app, "核对原活动",
+                detail.join(" · "), GAOKAO_SUBJECTS.map(subject => [subject, subject + " · " + action]));
+            if (!originalSubject) return;
+            if (originalSubject !== recovery.subject) {
+                new Notice("原活动学科与当前目标不符，保留待核记录。请先核对原题位和学科。", 10000);
+                return;
+            }
+            choice = { originalSubject, reviewed: pending, action: verify.action };
+        } else {
+            const choices: [string, string][] = position === "before" ? [["continue", "继续原候选（不重新评分）"]]
+                : position === "after" || position === "committed" ? [["record", "仅完成固定 ID 的记录核对"]] : [];
+            const selected = await GaokaoRoundChoiceModal.choose(this.plugin.app, "未确认提交", recovery.issue, choices);
+            if (!pending || (selected !== "continue" && selected !== "record")) return;
+            choice = selected;
+        }
+        const result = await this.plugin.dataManager.recoverRound(pending.event.event_id, choice);
         this.plugin.refreshGaokaoToday();
         new Notice(result.status === "committed" ? result.refreshIssue ?? "同一提交已完成核对。" : result.issue, 10000);
     }
@@ -671,7 +700,7 @@ export class GaokaoWorkflowManager {
         return Boolean(file && file.extension === "md" && this.plugin.isInitialized);
     }
 
-    private getCurrentGaokaoEntity(): { file: TFile; entity: GaokaoEntity } | null {
+    private getCurrentGaokaoEntity() {
         const file = this.plugin.app.workspace.getActiveFile();
         if (!file || file.extension !== "md") return null;
         const inspection = this.plugin.dataManager.inspectGaokaoFile(file);
@@ -679,7 +708,7 @@ export class GaokaoWorkflowManager {
             new Notice("GAOKAO：仅唯一有效的 GAOKAO 实体可记录此事件。");
             return null;
         }
-        return { file, entity: inspection.entity };
+        return { file, identity: reviewIdentity(file.path, inspection) };
     }
 
     private getDefaultReviewTag(): string {

@@ -234,3 +234,38 @@ describe("GAOKAO manager integration", () => {
         ]);
     });
 });
+
+describe("Queued history writes", () => {
+    test.each(["replacement", "subject", "rating"])("%s cannot change an accepted action", async field => {
+        const { manager, persisted, data } = createHarness();
+        manager.updateEntitySource("Synthetic.md", knowledgePoint);
+        const input = { event_type: "review" as const, rating: "hard" as ReviewRating };
+        const queued = manager.recordForPath("Synthetic.md", input);
+        if (field === "rating") input.rating = "easy";
+        else manager.updateEntitySource("Synthetic.md", field === "replacement"
+            ? { ...knowledgePoint, gaokao_id: "another-target" }
+            : { ...knowledgePoint, subject: "物理" });
+        expect((await queued).status).toBe("invalid_event");
+        expect(data.learningEvents).toEqual([]);
+        expect(persisted).toEqual([]);
+        expect((await manager.recordForPath("Synthetic.md", input)).status).toBe("recorded");
+        expect(persisted).toHaveLength(1);
+    });
+
+    test("an ordinary event cannot consume the reserved ID of a pending round", async () => {
+        const { manager, data } = createHarness();
+        const reserved = "00000000-0000-4000-8000-000000000000";
+        data.pendingRoundCommit = {
+            event: {
+                event_id: reserved, event_type: "study", entity_id: "other",
+                timestamp: "2026-08-01T00:00:00Z", cycle_ref: null, source_path: "Other.md",
+                schedule_after: { due: "2026-08-05", interval: 4, ease: 240 },
+            },
+            schedule_before: null,
+        };
+        manager.updateEntitySource("Synthetic.md", knowledgePoint);
+        expect((await manager.recordForPath("Synthetic.md", { event_type: "study" })).status).toBe("recorded");
+        expect(data.learningEvents[0].event_id).not.toBe(reserved);
+        expect(data.pendingRoundCommit.event.event_id).toBe(reserved);
+    });
+});

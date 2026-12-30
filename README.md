@@ -14,6 +14,8 @@ Turn a worked example into a question you can try again. Keep the original page,
 >
 > This independent fork shares its plugin ID with Spaced Repetition. Use a separate vault if you already run the upstream plugin. Avoid **Update all** and upstream upgrades for this ID. [Safe installation and recovery](docs/product/install.md)
 
+**Building from source?** This checkout includes additional checks for missing material, answer leakage, PDF page selection and interrupted review writes. The download above still points to the published release. See [build and test](docs/product/development.md) for the differences and the optional offline material checks.
+
 ## A study session in practice
 
 Suppose a worked example asks for the minimum of a quadratic on a closed interval. You want to remember how to choose the right case, even if the numbers change.
@@ -36,7 +38,7 @@ The Reader opens beside your Markdown workflow. Follow a source link, compare re
 
 Today separates due reviews from optional, unscheduled study. The recommended minimum is a subset of the due list. A refresh that fails or returns partial data cannot confirm an empty queue.
 
-*Actual Obsidian desktop captures with synthetic material. The documentation is in English. Several controls, folder conventions and subject labels are in Chinese.*
+_Actual Obsidian desktop captures with synthetic material. The documentation is in English. Several controls, folder conventions and subject labels are in Chinese._
 
 ## How review works
 
@@ -46,12 +48,12 @@ You can leave ratings blank. Only a confirmed round completion advances the work
 
 ## What comes with the plugin?
 
-| You want to… | What to use |
-| --- | --- |
-| Study your own material | Bring a note, a page reference or selected PNG/JPEG images. Capture starts with an explicit choice. |
-| Review mathematics, physics, chemistry, biology, English or Chinese | Use the six built-in subject routes and [template guide](docs/product/templates.md). The method can also serve coursework within those subjects. |
-| Ask GPT to plan a study session | Use the optional [assistant prompt](docs/product/assistant.md) with material you choose to share. The plugin has no built-in GPT connection. |
-| Import a Downloads folder or generate assignments from any PDF | These actions require a separate intake and teaching workflow. The plugin does not monitor folders, perform OCR or ship a private course library. |
+| You want to…                                                        | What to use                                                                                                                                                    |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Study your own material                                             | Bring a note, a page reference or selected PNG/JPEG images. Capture starts with an explicit choice.                                                            |
+| Review mathematics, physics, chemistry, biology, English or Chinese | Use the six built-in subject routes and [template guide](docs/product/templates.md). The method can also serve coursework within those subjects.               |
+| Ask GPT to plan a study session                                     | Use the optional [assistant prompt and session guide](docs/product/assistant.md) with material you choose to share. The plugin has no built-in GPT connection. |
+| Import a Downloads folder or generate assignments from any PDF      | These actions require a separate intake and teaching workflow. The plugin does not monitor folders, perform OCR or ship a private course library.              |
 
 ## Documentation
 

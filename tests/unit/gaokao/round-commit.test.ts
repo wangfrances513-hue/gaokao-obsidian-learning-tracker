@@ -1,5 +1,5 @@
 /* eslint-disable camelcase -- In-memory faults only; test source prepared, not run in G1. */
-import { GaokaoManager, GaokaoPluginData, RoundCommitIO, GaokaoDataTransaction } from "src/gaokao/gaokao-manager";
+import { GaokaoDataTransaction,GaokaoManager, GaokaoPluginData, RoundCommitIO } from "src/gaokao/gaokao-manager";
 import { LearningEvent, ReviewRating, RoundScheduleReceipt } from "src/gaokao/learning-event";
 import { RoundCompletionInput, sameRoundData } from "src/gaokao/review-flow";
 import { ReviewResponse } from "src/scheduling/algorithms/base/repetition-item";
@@ -31,7 +31,7 @@ function harness(initial?: GaokaoPluginData) {
         writeSchedule: jest.fn(async (pending) => {
             trace.push("write-schedule");
             if (!sameRoundData(actual, pending.schedule_before)) throw new Error("external change");
-            actual = clone(pending.event.schedule_after!);
+            actual = clone(pending.event.schedule_after);
         }),
         refresh: jest.fn(async () => { trace.push("refresh"); }),
     };
@@ -132,7 +132,7 @@ describe("T09 T11–T15 T21 pending boundaries", () => {
     test("schedule success/event failure survives restart and records fixed ID without rescoring", async () => {
         const h = harness(); h.failSave(2);
         expect((await h.manager.commitRound(intake, h.io)).status).toBe("pending");
-        const fixedId = h.data.pendingRoundCommit!.event.event_id;
+        const fixedId = h.data.pendingRoundCommit.event.event_id;
         const restarted = h.makeManager();
         expect((await restarted.inspectRoundRecovery(h.io)).position).toBe("after");
         expect(h.data.learningEvents).toEqual([]);
@@ -144,10 +144,10 @@ describe("T09 T11–T15 T21 pending boundaries", () => {
     });
     test("schedule save throws after landing: readback reports after and does not assume zero writes", async () => {
         const h = harness();
-        h.io.writeSchedule = jest.fn(async (pending) => { h.setActual(pending.event.schedule_after!); throw new Error("after landing"); });
+        h.io.writeSchedule = jest.fn(async (pending) => { h.setActual(pending.event.schedule_after); throw new Error("after landing"); });
         expect((await h.manager.commitRound(intake, h.io)).status).toBe("pending");
         expect((await h.manager.inspectRoundRecovery(h.io)).position).toBe("after");
-        const id = h.data.pendingRoundCommit!.event.event_id;
+        const id = h.data.pendingRoundCommit.event.event_id;
         expect((await h.manager.recoverRound(id, "record", h.io)).status).toBe("committed");
         expect(h.io.writeSchedule).toHaveBeenCalledTimes(1);
     });
@@ -155,7 +155,7 @@ describe("T09 T11–T15 T21 pending boundaries", () => {
         const h = harness(); const originalWriter = h.io.writeSchedule;
         h.io.writeSchedule = jest.fn(async () => { throw new Error("before landing"); });
         await h.manager.commitRound(intake, h.io);
-        const pending = clone(h.data.pendingRoundCommit!);
+        const pending = clone(h.data.pendingRoundCommit);
         expect((await h.makeManager().inspectRoundRecovery(h.io)).position).toBe("before");
         h.io.writeSchedule = originalWriter;
         expect((await h.manager.recoverRound(pending.event.event_id, "continue", h.io)).status).toBe("committed");
@@ -165,7 +165,7 @@ describe("T09 T11–T15 T21 pending boundaries", () => {
     test("before=after interrupted commit is ambiguous and cannot replay", async () => {
         const h = harness(); h.setActual(after); h.failSave(2);
         await h.manager.commitRound(intake, h.io);
-        const id = h.data.pendingRoundCommit!.event.event_id;
+        const id = h.data.pendingRoundCommit.event.event_id;
         expect((await h.makeManager().inspectRoundRecovery(h.io)).position).toBe("ambiguous");
         expect((await h.manager.recoverRound(id, "record", h.io)).status).toBe("pending");
         expect((await h.manager.recoverRound(id, "continue", h.io)).status).toBe("pending");
@@ -191,5 +191,59 @@ describe("T09 T11–T15 T21 pending boundaries", () => {
         expect((await h.manager.commitRound(intake, h.io)).status).toBe("blocked");
         expect(h.data.learningEvents).toHaveLength(1);
         expect(h.io.prepareSchedule).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("Strict new writes and historical replay", () => {
+    const root: LearningEvent = {
+        event_id: "prior", event_type: "study", entity_id: intake.entityId, cycle_ref: null,
+        source_path: "synthetic.md", timestamp: "2026-09-06T12:00:00.000Z", schedule_after: after,
+    };
+    test("a clock rollback is refused before scheduling, then the same action can succeed once", async () => {
+        const h = harness({ version: 2, learningEvents: [root] });
+        const request = { ...intake, expectedCycleRef: "prior", presentationConfirmed: true };
+        h.setNow("2026-09-06T11:59:59.999Z");
+        expect((await h.manager.commitRound(request, h.io)).status).toBe("blocked");
+        expect(h.trace).toEqual([]);
+        h.setNow(root.timestamp);
+        expect((await h.manager.commitRound(request, h.io)).status).toBe("committed");
+        expect((await h.manager.commitRound(request, h.io)).status).toBe("blocked");
+    });
+
+    test.each(["false", 1, {}])("a truthy placeholder is not a confirmation %#", async invalid => {
+        const h = harness();
+        const request = Object.assign({}, intake, { actionConfirmed: invalid });
+        expect((await h.manager.commitRound(request, h.io)).status).toBe("blocked");
+        expect(h.trace).toEqual([]);
+    });
+
+    test.each(["2026-02-29T12:00:00Z", "2026-09-01T12:00:00"])(
+        "a malformed pending timestamp cannot authorize a new write %s", async timestamp => {
+            const pending: GaokaoPluginData["pendingRoundCommit"] = { event: { ...root, timestamp }, schedule_before: null };
+            const h = harness({ version: 2, learningEvents: [], pendingRoundCommit: pending });
+            expect((await h.manager.inspectRoundRecovery(h.io)).position).toBe("changed");
+            expect((await h.manager.recoverRound("prior", "continue", h.io)).status).toBe("pending");
+            expect(h.trace).toEqual([]);
+            expect(h.data.pendingRoundCommit).toEqual(pending);
+        },
+    );
+
+    test("legacy activity precision stays readable without authorizing a fresh recovery", async () => {
+        const review: LearningEvent = {
+            ...root, event_id: "review", event_type: "review", cycle_ref: "prior", rating: "good",
+        };
+        const verification: LearningEvent = {
+            ...root, event_id: "check", event_type: "verification", cycle_ref: "review",
+            timestamp: "2026-09-06T12:01:00.000Z", schedule_after: { ...after, interval: 3 },
+            evidence: { ref: "Paper A Q7", performed_at: "2026-09-06T12:01:00.000001Z", mode: "isolated" },
+        };
+        const old = harness({ version: 2, learningEvents: [root, review, verification] });
+        expect(old.manager.getRoundState(intake.entityId)).toMatchObject({ ok: true, state: { cycleRef: "check" } });
+        const pending = { event: verification, schedule_before: after };
+        const h = harness({ version: 2, learningEvents: [root, review], pendingRoundCommit: pending });
+        expect((await h.manager.inspectRoundRecovery(h.io)).position).toBe("changed");
+        expect((await h.manager.recoverRound("check", "continue", h.io)).status).toBe("pending");
+        expect(h.data.pendingRoundCommit).toEqual(pending);
+        expect(h.trace).toEqual([]);
     });
 });

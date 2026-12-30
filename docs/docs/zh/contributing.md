@@ -1,4 +1,10 @@
-# 贡献
+# 为 GAOKAO Learning Tracker 做贡献
+
+请先阅读本仓库的[构建、测试与问题报告指南](../../product/development.md)。本分支的问题请在本仓库反馈，只附合成示例。请勿提交个人笔记库、学习记录或原始附件。
+
+## 上游项目贡献说明
+
+以下说明适用于原版 Spaced Repetition 项目。
 
 首先，感谢您想为 Spaced Repetition 插件做出贡献！
 
@@ -81,19 +87,7 @@ export default {
 
 1. 修改代码。
 2. 运行`pnpm dev`来查看变化和自动重构插件。
-3. 您可以在 构建文件 和 Obsidian vault 间创建符号链接，如：
-
-    ```bash
-    # 从 Obsidian vault 移除现有插件文件
-    rm ~/notes/.obsidian/plugins/obsidian-spaced-repetition/main.js ~/notes/.obsidian/plugins/obsidian-spaced-repetition/manifest.json ~/notes/.obsidian/plugins/obsidian-spaced-repetition/styles.css
-    # 使用绝对路径
-    ln -s /home/stephen/obsidian-spaced-repetition/build/main.js /home/stephen/notes/.obsidian/plugins/obsidian-spaced-repetition
-    ln -s /home/stephen/obsidian-spaced-repetition/manifest.json /home/stephen/notes/.obsidian/plugins/obsidian-spaced-repetition
-    ln -s /home/stephen/obsidian-spaced-repetition/styles.css /home/stephen/notes/.obsidian/plugins/obsidian-spaced-repetition
-    ```
-
-    - 此过程可搭配 [Hot Reload 插件](https://github.com/pjeby/hot-reload)。
-
+3. 使用独立的测试库和合成材料。按[开发指南](../../product/development.md)将同一次构建的三个文件复制到测试库的新插件目录，保留日常笔记库和复习记录。
 4. 请记录“面向用户”的修改，如：新增功能，UI调整，等等。
 5. 如果您的“业务逻辑”与 Obsidian APIs 充分解耦，请写一些单元测试。
     - 本项目使用 [jest](https://jestjs.io/), 测试文件存放在`tests/`目录。

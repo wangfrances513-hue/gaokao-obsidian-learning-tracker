@@ -1,14 +1,19 @@
 /* eslint-disable camelcase -- Synthetic entry-point fixtures only. */
 import { TFile } from "obsidian";
+
+import { OsrCore } from "src/data/core";
 import { DataManager } from "src/data/data-manager";
+import { readRoundScheduleFrontmatter, SRNoteTFile } from "src/data/data-structures/file/note-file";
+import { PluginDataManager } from "src/data/plugin-data-manager";
 import { DEFAULT_SETTINGS } from "src/data/settings";
-import { GaokaoManager, RoundTarget } from "src/gaokao/gaokao-manager";
+import { GaokaoManager, GaokaoPluginData, RoundTarget } from "src/gaokao/gaokao-manager";
 import { LearningEvent } from "src/gaokao/learning-event";
 import { RoundCompletionInput, RoundState } from "src/gaokao/review-flow";
 import { GaokaoWorkflowManager } from "src/gaokao/workflow-manager";
 import { NextNoteReviewHandler } from "src/note/next-note-review-handler";
 import { ReviewResponse } from "src/scheduling/algorithms/base/repetition-item";
-import { GaokaoRoundChoiceModal, GaokaoRoundResultModal } from "src/ui/obsidian-ui-components/modals/gaokao-workflow-modal";
+import { SRAlgorithm } from "src/scheduling/algorithms/base/sr-algorithm";
+import { GaokaoEventTypeModal, GaokaoFeedbackModal, GaokaoRoundChoiceModal, GaokaoRoundResultModal } from "src/ui/obsidian-ui-components/modals/gaokao-workflow-modal";
 
 jest.mock("obsidian", () => ({
     TFile: class MockTFile {}, TFolder: class MockTFolder {}, MarkdownView: class MockMarkdownView {},
@@ -21,6 +26,7 @@ jest.mock("src/gaokao/image-evidence", () => ({}));
 jest.mock("src/ui/obsidian-ui-components/modals/review-deck-selection-modal", () => ({ ReviewDeckSelectionModal: jest.fn() }));
 jest.mock("src/ui/obsidian-ui-components/modals/gaokao-image-evidence-modal", () => ({ GaokaoImageEvidenceModal: {} }));
 jest.mock("src/ui/obsidian-ui-components/modals/gaokao-workflow-modal", () => ({
+    GaokaoEventTypeModal: { choose: jest.fn() }, GaokaoFeedbackModal: { capture: jest.fn() },
     GaokaoRoundChoiceModal: { choose: jest.fn() }, GaokaoRoundResultModal: jest.fn().mockImplementation(() => ({ open: jest.fn() })),
 }));
 
@@ -228,4 +234,532 @@ describe("Today independent prompt handoff", () => {
         expect(h.host.show).not.toHaveBeenCalled();
         expect(h.leaf.openFile).not.toHaveBeenCalled();
     });
+});
+
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const id = "synthetic-target";
+const path = "Synthetic.md";
+const source = "# Synthetic\n## Source\nPaper A\n## Prompt\nQuestion 1";
+const before = { due: "2024-03-01", interval: 3, ease: 250 };
+const after = { due: "2024-03-05", interval: 4, ease: 250 };
+
+// Use the actual serialized store, registry, workflow checks, schedule CAS and recovery UI caller.
+// Only host storage, presentation readiness, scheduling arithmetic and derived refresh are doubles.
+async function setup(round: number, fault: string) {
+    const history: LearningEvent[] = (["study", "review", "review"] as const).slice(0, round - 1).map((event_type, i) => ({
+        event_id: "prior-" + i, cycle_ref: i ? "prior-" + (i - 1) : null, entity_id: id,
+        timestamp: "2024-03-01T00:00:00Z", event_type, schedule_after: before, source_path: path,
+        ...(round === 5 && i === 2 ? { rating: "good" as const } : {}),
+    }));
+    const input: RoundCompletionInput = {
+        entityId: id, expectedPath: path, expectedSubject: "数学", expectedSourceText: source,
+        expectedCycleRef: history.slice(-1)[0]?.event_id ?? null, expectedSchedule: round === 1 ? null : clone(before),
+        actionConfirmed: true, subjectConfirmed: true, originalRetained: true, sourceConfirmed: true,
+        presentationConfirmed: true, resultChecked: true, isolatedConfirmed: true, unregisteredActivityConfirmed: true,
+        ...(round < 4 ? {} : { evidence: { ref: "Paper A Q1", performed_at: "2024-03-01T01:00:00Z",
+            ...(round === 5 ? { mode: "isolated" as const } : {}) } }),
+    };
+    const fm: Record<string, unknown> & { subject: string } = {
+        gaokao_id: id, entity_type: "problem_case", subject: "数学", status: "active",
+        ...(round === 1 ? {} : { "sr-due": before.due, "sr-interval": before.interval, "sr-ease": before.ease }),
+    };
+    const file = Object.assign(new TFile(), { path });
+    const trace: string[] = [];
+    let disk: { gaokao: GaokaoPluginData } = { gaokao: { version: 2, learningEvents: clone(history) } };
+    function edit(stage: string) {
+        if (stage !== fault) return;
+        fault = "";
+        fm.subject = "物理";
+    }
+    let afterReads = 0;
+    const note = new SRNoteTFile({} as never, {} as never, {
+        processFrontMatter: (_file: TFile, callback: (value: Record<string, unknown>) => void) => {
+            if (fault === "interrupt") { fault = ""; throw new Error("interrupted"); }
+            edit("CAS");
+            callback(fm);
+            trace.push("schedule-" + fm.subject);
+            edit("after CAS");
+            return Promise.resolve();
+        },
+    } as never, file);
+    Object.assign(note, {
+        readPersistentMetadata: () => {
+            const frontmatter = clone(fm);
+            if (fm["sr-interval"] === after.interval && ++afterReads === 2) edit("final read");
+            return Promise.resolve({ frontmatter, tags: ["#review"] });
+        },
+    });
+    const plugin = {
+        register: jest.fn(), refreshGaokaoToday: jest.fn(),
+        app: { vault: { getMarkdownFiles: () => [file], getAbstractFileByPath: (p: string) => p === file.path ? file : null,
+            read: () => Promise.resolve(source) } },
+        loadData: () => Promise.resolve(clone(disk)),
+        saveData: (payload: { gaokao: GaokaoPluginData }) => {
+            disk = clone(payload);
+            trace.push(disk.gaokao.pendingRoundCommit ? "pending" : "event");
+            if (disk.gaokao.pendingRoundCommit) edit("after pending");
+            return Promise.resolve();
+        },
+    };
+    let data: DataManager;
+    let workflow: GaokaoWorkflowManager;
+    async function reload() {
+        const store = new PluginDataManager(plugin as never);
+        await store.loadData();
+        data = new DataManager(plugin as never, store, { settings: { ...DEFAULT_SETTINGS, tagsToReview: ["#review"] } } as never);
+        Object.assign(plugin, { dataManager: data });
+        Object.assign(data, { isOsrCoreLoaded: () => true, createSRNoteTFile: () => note });
+        workflow = new GaokaoWorkflowManager(plugin as never);
+        Object.assign(workflow, { presentation: { assertReady: () => Promise.resolve() } });
+        data.setRoundEntry(() => Promise.resolve(), (target, request) => workflow.validateRoundAction(target, request));
+        const io = data["roundIO"]();
+        Object.assign(data, { roundIO: () => ({ ...io,
+            prepareSchedule: () => { edit("prepare"); return clone(after); },
+            refresh: () => { trace.push("refresh"); return Promise.resolve(); },
+        }) });
+        expect(data.gaokaoManager.getRoundState(id)).toMatchObject({ state: { round: "R" + round } });
+    }
+    await reload();
+    edit("prior");
+    return { input, trace, fm, history, reload, file, plugin, get data() { return data; }, get disk() { return disk.gaokao; },
+        get workflow() { return workflow; } };
+}
+
+describe.each([1, 2, 3, 4, 5])("R%s confirmation identity", round => {
+    test.each(["unchanged", "prior", "prepare"])("%s: zero writes on refusal, one success after correction", async stage => {
+        const h = await setup(round, stage);
+        if (stage !== "unchanged") {
+            expect((await h.data.completeRound(h.input)).status).toBe("blocked");
+            expect(h.trace).toEqual([]);
+            expect(h.disk).toEqual({ version: 2, learningEvents: h.history });
+            expect(readRoundScheduleFrontmatter(h.fm)).toEqual(h.input.expectedSchedule);
+            h.fm.subject = "数学";
+        }
+        const pair = await Promise.all([h.data.completeRound(h.input), h.data.completeRound(h.input)]);
+        expect(pair.map(x => x.status)).toEqual(["committed", "blocked"]);
+        expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+        expect(h.disk.learningEvents).toHaveLength(h.history.length + 1);
+    });
+
+    test.each(["after pending", "CAS", "after CAS", "final read"])("%s: retain exact candidate across reload", async stage => {
+        const h = await setup(round, stage);
+        const landed = stage === "after CAS" || stage === "final read";
+        expect((await h.data.completeRound(h.input)).status).toBe("pending");
+        const pending = clone(h.disk.pendingRoundCommit);
+        expect(Object.keys(pending).sort()).toEqual(["event", "schedule_before"]);
+        expect(pending.event).not.toHaveProperty("subject");
+        expect(h.fm.subject).toBe("物理");
+        expect(readRoundScheduleFrontmatter(h.fm)).toEqual(landed ? after : h.input.expectedSchedule);
+        expect(await h.data.inspectRoundRecovery()).toMatchObject({ position: "changed" });
+        const eventId = pending.event.event_id;
+        const action = landed ? "record" : "continue";
+        expect((await h.data.recoverRound(eventId, action)).status).toBe("pending");
+        await h.reload();
+        expect(await h.data.inspectRoundRecovery()).toMatchObject({ position: "changed", verify: { action, round: "R" + round } });
+        for (const choice of ["continue", "record"] as const) {
+            expect((await h.data.recoverRound(eventId, choice)).status).toBe("pending");
+        }
+        const review = { action, reviewed: pending, originalSubject: "数学" } as const;
+        expect((await h.data.recoverRound(eventId, review)).status).toBe("pending");
+        expect(h.disk).toEqual({ version: 2, learningEvents: h.history, pendingRoundCommit: pending });
+        expect(h.trace).toEqual(landed ? ["pending", "schedule-数学"] : ["pending"]);
+        h.fm.subject = "数学";
+        const stale = clone(pending);
+        stale.event.source_path = "Other.md";
+        expect((await h.data.recoverRound(eventId, { ...review, reviewed: stale })).status).toBe("pending");
+        const pair = await Promise.all([h.data.recoverRound(eventId, review), h.data.recoverRound(eventId, review)]);
+        expect(pair.map(x => x.status)).toEqual(["committed", "blocked"]);
+        expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+        expect(h.disk).toEqual({ version: 2, learningEvents: [...h.history, pending.event] });
+        expect(readRoundScheduleFrontmatter(h.fm)).toEqual(after);
+    });
+
+    test("ordinary same-session recovery needs no extra step", async () => {
+        const h = await setup(round, "interrupt");
+        expect((await h.data.completeRound(h.input)).status).toBe("pending");
+        const { position, pending, verify } = await h.data.inspectRoundRecovery();
+        expect(position).toBe("before");
+        expect(verify).toBeUndefined();
+        expect((await h.data.recoverRound(pending.event.event_id, "continue")).status).toBe("committed");
+        expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+    });
+});
+
+test("recovery dialog after restart requires the original subject and permits cancellation", async () => {
+    const h = await setup(4, "interrupt");
+    expect((await h.data.completeRound(h.input)).status).toBe("pending");
+    await h.reload();
+    const choose = jest.spyOn(GaokaoRoundChoiceModal, "choose").mockClear();
+    choose.mockResolvedValueOnce(null).mockResolvedValueOnce("物理").mockResolvedValueOnce("数学");
+    await h.workflow.showRoundRecovery();
+    expect(choose.mock.calls[0][2]).toContain("Paper A Q1");
+    expect(choose.mock.calls[0][3].map(([value]) => value)).not.toContain("continue");
+    await h.workflow.showRoundRecovery();
+    expect(h.trace).toEqual(["pending"]);
+    await h.workflow.showRoundRecovery();
+    expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+});
+
+describe.each(["scheduler", "transaction"])("%s queue", queue => {
+    test.each(["subject", "path", "receipt", "activity"])("a changed %s cannot replace confirmation while queued", async field => {
+        const h = await setup(4, "unchanged");
+        const request = clone(h.input);
+        const waiting = queue === "scheduler" ? h.data.completeRound(request)
+            : h.data.gaokaoManager.commitRound(request, h.data["roundIO"]());
+        if (field === "subject") { request.expectedSubject = "物理"; h.fm.subject = "物理"; }
+        if (field === "path") request.expectedPath = "Other.md";
+        if (field === "receipt") request.expectedSchedule.interval++;
+        if (field === "activity") request.evidence.ref = "Paper B Q2";
+        expect((await waiting).status).toBe("blocked");
+        expect(h.trace).toEqual([]);
+        expect(h.disk).toEqual({ version: 2, learningEvents: h.history });
+        h.fm.subject = "数学";
+        expect((await h.data.completeRound(h.input)).status).toBe("committed");
+        expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+    });
+
+    test("a queued re-verification cannot change to the newly edited subject", async () => {
+        const h = await setup(4, "interrupt");
+        await h.data.completeRound(h.input);
+        await h.reload();
+        const pending = clone(h.disk.pendingRoundCommit);
+        const decision = { action: "continue" as const, reviewed: pending, originalSubject: "数学" };
+        const waiting = queue === "scheduler" ? h.data.recoverRound(pending.event.event_id, decision)
+            : h.data.gaokaoManager.recoverRound(pending.event.event_id, decision, h.data["roundIO"]());
+        h.fm.subject = decision.originalSubject = "物理";
+        expect((await waiting).status).toBe("pending");
+        expect(h.trace).toEqual(["pending"]);
+        expect(h.disk.pendingRoundCommit).toEqual(pending);
+    });
+});
+
+test.each(["unchanged", "queued", "feedback", "ordinary"])(
+    "whole-note review stays attached to the original action when the target is %s",
+    async stage => {
+        const h = await setup(1, "unchanged");
+        const file = Object.assign(new TFile(), { path, extension: "md" });
+        const applied: string[] = [];
+        let current = stage === "ordinary" ? undefined : { ...h.fm };
+        const replace = () => {
+            current = { ...h.fm, gaokao_id: "new-target" };
+            h.data.gaokaoManager.updateEntitySource(path, current);
+        };
+        Object.assign(h.data, {
+            inspectGaokaoFile: () => {
+                h.data.gaokaoManager.updateEntitySource(path, current);
+                return h.data.gaokaoManager.inspect(path);
+            },
+            osrCore: {
+                saveNoteReviewResponse: () => {
+                    applied.push("scheduled");
+                    if (stage === "ordinary") replace();
+                    return Promise.resolve();
+                },
+            },
+            createSRNoteTFile: () => ({ getAllTagsFromCache: () => ["#review"] }),
+        });
+        h.data.setGaokaoReviewFeedbackProvider(() => {
+            if (stage === "feedback") replace();
+            return Promise.resolve(null);
+        });
+        const waiting = h.data.saveNoteReviewResponse(file, ReviewResponse.Hard);
+        if (stage === "queued") replace();
+        await waiting;
+        expect(applied).toEqual(stage === "queued" ? [] : ["scheduled"]);
+        expect(h.disk.learningEvents.map(event => event.entity_id)).toEqual(
+            stage === "unchanged" ? [id] : [],
+        );
+    },
+);
+
+test.each(["unchanged", "replacement", "subject", "type", "path", "switched", "state"])(
+    "manual history stays with the target selected before the first dialog: %s",
+    async change => {
+        const h = await setup(1, "");
+        Object.assign(h.file, { extension: "md" });
+        let active = h.file;
+        Object.assign(h.plugin.app, {
+            workspace: { getActiveFile: () => active },
+            metadataCache: { getFileCache: () => ({ frontmatter: h.fm }) },
+        });
+        jest.spyOn(GaokaoRoundChoiceModal, "choose").mockResolvedValueOnce("ordinary");
+        jest.spyOn(GaokaoEventTypeModal, "choose").mockResolvedValueOnce("practice");
+        jest.spyOn(GaokaoFeedbackModal, "capture").mockImplementationOnce(() => {
+            if (change === "replacement") h.fm.gaokao_id = "replacement";
+            if (change === "subject") h.fm.subject = "物理";
+            if (change === "type") h.fm.entity_type = "knowledge_point";
+            if (change === "state") h.fm.status = "archived";
+            if (change === "path") h.file.path = "Moved.md";
+            if (change === "switched") active = Object.assign(new TFile(), { path: "Other.md" });
+            return Promise.resolve({ duration_minutes: 4 });
+        });
+        await h.workflow.recordLearningEventForCurrentNote();
+        expect(h.disk.learningEvents.map(event => [event.entity_id, event.source_path, event.event_type]))
+            .toEqual(change === "unchanged" ? [[id, path, "practice"]] : []);
+    },
+);
+
+test.each([1, 2, 3, 4, 5])("R%s detects a change during the last disk comparison", async round => {
+    const h = await setup(round, "");
+    const load = h.plugin.loadData;
+    h.plugin.loadData = () => {
+        if (h.trace.join(",") === "pending,schedule-数学") h.fm.subject = "英语";
+        return load();
+    };
+    const result = await h.data.completeRound(h.input);
+    expect(h.fm.subject).toBe("英语");
+    expect(result.status).toBe("pending");
+    expect(h.disk.learningEvents).toEqual(h.history);
+    expect(h.disk.pendingRoundCommit?.event.entity_id).toBe(id);
+    expect(h.trace).toEqual(["pending", "schedule-数学"]);
+});
+
+test.each(["double click", "changed during save"])("whole-note write guard: %s", async mode => {
+    const h = await setup(1, "");
+    Object.assign(h.file, { extension: "md" });
+    Object.assign(h.plugin.app, { metadataCache: { getFileCache: () => ({ frontmatter: h.fm }) } });
+    const load = h.plugin.loadData;
+    let reads = 0;
+    h.plugin.loadData = () => {
+        if (mode === "changed during save" && ++reads === 2) {
+            h.fm.gaokao_id = "different-id";
+            h.data.updateGaokaoFile(h.file);
+        }
+        return load();
+    };
+    const schedule = jest.fn(() => Promise.resolve());
+    Object.assign(h.data, {
+        osrCore: { saveNoteReviewResponse: schedule },
+        createSRNoteTFile: () => ({ getAllTagsFromCache: () => ["#review"] }),
+    });
+    const click = () => h.data.saveNoteReviewResponse(h.file, ReviewResponse.Hard);
+    if (mode === "double click") await Promise.all([click(), click()]);
+    else await click();
+    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(h.disk.learningEvents.map(event => event.entity_id)).toEqual(mode === "double click" ? [id] : []);
+});
+
+test.each(["000000", "000001", "001000"])("v2 receipt ordering survives rollback: %s", async fraction => {
+    const h = await setup(4, "");
+    h.input.evidence.performed_at = "2024-03-01T00:00:00." + fraction + "Z";
+    const result = await h.data.completeRound(h.input);
+    // The previous reader orders links at millisecond precision. Never round the user's input.
+    const writable = fraction === "001000";
+    expect(result.status).toBe(writable ? "committed" : "blocked");
+    expect(h.trace).toEqual(writable ? ["pending", "schedule-数学", "event", "refresh"] : []);
+    if (writable) expect(h.disk.learningEvents.slice(-1)[0]?.evidence).toEqual(h.input.evidence);
+});
+
+test.each([
+    "valid", "ordinary", "subject", "replacement", "type", "path", "schedule",
+    "ordinary-to-review", "changed after feedback", "existing", "readback failed",
+    "identity during append", "schedule during append",
+])("the legacy writer checks durable identity and schedule for %s", async stage => {
+    const ordinary = stage === "ordinary" || stage === "ordinary-to-review";
+    const h = await setup(stage === "ordinary-to-review" ? 2 : 1, "unchanged");
+    Object.assign(h.file, { extension: "md" });
+    const durable: Record<string, unknown> = stage === "ordinary" ? {} : clone(h.fm);
+    const external = { "sr-due": before.due, "sr-interval": before.interval, "sr-ease": before.ease };
+    if (stage === "existing") Object.assign(durable, external);
+    const cached = ordinary ? undefined : clone(durable);
+    const cache = { getFileCache: () => ({ frontmatter: cached }) };
+    Object.assign(h.plugin.app, { metadataCache: cache });
+    const write = (_file: TFile, apply: (metadata: Record<string, unknown>) => void) => {
+        if (stage === "subject") durable.subject = "物理";
+        if (stage === "replacement") durable.gaokao_id = "new-target";
+        if (stage === "type") durable.entity_type = "knowledge_point";
+        if (stage === "path") h.file.path = "Moved.md";
+        if (stage === "schedule") Object.assign(durable, external);
+        apply(durable);
+        h.trace.push("schedule");
+        return Promise.resolve();
+    };
+    const note = new SRNoteTFile({} as never, cache as never, { processFrontMatter: write } as never, h.file);
+    Object.assign(note, {
+        getAllTagsFromCache: () => ["#review"],
+        readPersistentMetadata: () => stage === "readback failed"
+            ? Promise.reject(new Error("Read interrupted"))
+            : Promise.resolve({ frontmatter: clone(durable), tags: ["#review"] }),
+    });
+    h.data.setGaokaoReviewFeedbackProvider(() => {
+        if (stage === "changed after feedback") durable.subject = "生物";
+        const load = h.plugin.loadData;
+        let reads = 0;
+        h.plugin.loadData = () => {
+            if (++reads === 2) {
+                if (stage === "identity during append") durable.gaokao_id = "changed";
+                if (stage === "schedule during append") durable["sr-ease"] = 180;
+            }
+            return load();
+        };
+        return Promise.resolve(null);
+    });
+    const calculate = jest.fn(() => ({ dueDateAsUnix: Date.UTC(2026, 0, 2), interval: 2, latestEase: 240 }));
+    const algorithm = jest.spyOn(SRAlgorithm, "getInstance").mockReturnValue({ noteCalcNewSchedule: calculate, noteCalcUpdatedSchedule: calculate } as never);
+    Object.assign(h.data, {
+        osrCore: Object.assign(Object.create(OsrCore.prototype) as OsrCore, {
+            osrNoteGraph: {}, refreshAfterNoteSchedule: () => Promise.resolve(),
+        }),
+        createSRNoteTFile: () => note,
+    });
+    try {
+        await h.data.saveNoteReviewResponse(h.file, ReviewResponse.Hard);
+    } finally {
+        algorithm.mockRestore();
+    }
+    const recorded = stage === "valid" || stage === "existing";
+    const saved = recorded || [
+        "ordinary", "changed after feedback", "readback failed", "identity during append", "schedule during append",
+    ].includes(stage);
+    expect(h.trace).toEqual(recorded ? ["schedule", "event"] : saved ? ["schedule"] : []);
+    expect(calculate).toHaveBeenCalledTimes(saved ? 1 : 0);
+    expect(readRoundScheduleFrontmatter(durable)).toEqual(saved
+        ? { due: "2026-01-02", interval: 2, ease: stage === "schedule during append" ? 180 : 240 }
+        : stage === "schedule" ? before : h.input.expectedSchedule);
+    expect(h.disk.learningEvents.length - h.history.length).toBe(recorded ? 1 : 0);
+});
+
+test.each(["normal", "identity", "subject", "status", "identity during append", "unrelated schedule"])(
+    "manual history checks the saved note independently of cache notifications: %s",
+    async stage => {
+        const h = await setup(1, "");
+        Object.assign(h.file, { extension: "md" });
+        const cached = clone(h.fm);
+        Object.assign(h.plugin.app, {
+            workspace: { getActiveFile: () => h.file },
+            metadataCache: { getFileCache: () => ({ frontmatter: cached }) },
+        });
+        jest.spyOn(GaokaoRoundChoiceModal, "choose").mockResolvedValueOnce("ordinary");
+        jest.spyOn(GaokaoEventTypeModal, "choose").mockResolvedValueOnce("practice");
+        jest.spyOn(GaokaoFeedbackModal, "capture").mockImplementationOnce(() => {
+            if (stage === "identity") h.fm.gaokao_id = "changed";
+            if (stage === "subject") h.fm.subject = "语文";
+            if (stage === "status") h.fm.status = "paused";
+            if (stage === "unrelated schedule") {
+                Object.assign(h.fm, { "sr-due": before.due, "sr-interval": before.interval, "sr-ease": before.ease });
+            }
+            const load = h.plugin.loadData;
+            let reads = 0;
+            h.plugin.loadData = () => {
+                if (++reads === 2 && stage === "identity during append") h.fm.gaokao_id = "changed";
+                return load();
+            };
+            return Promise.resolve({ duration_minutes: 4 });
+        });
+        await h.workflow.recordLearningEventForCurrentNote();
+        const recorded = stage === "normal" || stage === "unrelated schedule";
+        expect(h.trace).toEqual(recorded ? ["event"] : []);
+        expect(h.disk.learningEvents.map(event => [event.entity_id, event.event_type, event.duration_minutes]))
+            .toEqual(recorded ? [[id, "practice", 4]] : []);
+        expect(readRoundScheduleFrontmatter(h.fm)).toEqual(stage === "unrelated schedule" ? before : null);
+    },
+);
+
+test("a note changing during the final history comparison cannot receive a pending write", async () => {
+    const h = await setup(1, "");
+    Object.assign(h.file, { stat: { size: 123, mtime: 10, ctime: 1 } });
+    const load = h.plugin.loadData;
+    let reads = 0;
+    h.plugin.loadData = () => {
+        if (++reads === 3) h.file.stat.mtime++;
+        return load();
+    };
+    const result = await h.data.completeRound(h.input);
+    expect(h.file.stat.mtime).toBe(11);
+    expect(result.status).toBe("pending");
+    expect(h.trace).toEqual([]);
+    expect(h.disk).toEqual({ version: 2, learningEvents: [] });
+});
+
+describe.each([1, 2, 3])("R%s material continuity", (round) => {
+    test.each(["preflight", "pending", "schedule"])("changed during %s keeps history intact", async (stage) => {
+        const h = await setup(round, "");
+        const load = h.plugin.loadData;
+        let reads = 0;
+        h.plugin.loadData = () => {
+            if (stage === "preflight" && ++reads === 2) {
+                h.plugin.app.vault.read = () => Promise.resolve(source.replace("Question 1", "Question 2"));
+            }
+            return load();
+        };
+        if (stage !== "preflight") {
+            h.plugin.app.vault.read = () => Promise.resolve(h.trace.some(x => x.startsWith(stage))
+                ? source.replace("Paper A", "Paper B") : source);
+        }
+        expect((await h.data.completeRound(h.input)).status).toBe("pending");
+        expect(h.disk.learningEvents).toEqual(h.history);
+        expect(h.trace).toEqual(stage === "preflight" ? [] : stage === "pending"
+            ? ["pending"] : ["pending", "schedule-数学"]);
+        expect(Boolean(h.disk.pendingRoundCommit)).toBe(stage !== "preflight");
+        expect(JSON.stringify(h.disk)).not.toContain("Question 1");
+        if (stage !== "preflight") {
+            expect((await h.data.inspectRoundRecovery()).position).toBe("changed");
+            h.plugin.app.vault.read = () => Promise.resolve(source);
+            const action = stage === "pending" ? "continue" : "record";
+            expect((await h.data.recoverRound(h.disk.pendingRoundCommit.event.event_id, action)).status).toBe("committed");
+            expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+        }
+    });
+
+    test("after restart the original subject cannot approve a changed question", async () => {
+        const h = await setup(round, "interrupt");
+        await h.data.completeRound(h.input);
+        await h.reload();
+        jest.spyOn(GaokaoRoundChoiceModal, "choose").mockImplementationOnce(() => {
+            h.plugin.app.vault.read = () => Promise.resolve(source.replace("Question 1", "Question 2"));
+            return Promise.resolve("数学");
+        });
+        await h.workflow.showRoundRecovery();
+        expect(h.trace).toEqual(["pending"]);
+        expect(h.disk.learningEvents).toEqual(h.history);
+        expect(h.disk.pendingRoundCommit).toBeDefined();
+        h.plugin.app.vault.read = () => Promise.resolve(source);
+        jest.spyOn(GaokaoRoundChoiceModal, "choose").mockResolvedValueOnce("数学");
+        await h.workflow.showRoundRecovery();
+        expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+    });
+});
+
+test("two recovery dialogs keep separate snapshots and the original v2 inspection shape", async () => {
+    const h = await setup(1, "interrupt");
+    await h.data.completeRound(h.input);
+    await h.reload();
+    const first = await h.data.inspectRoundRecovery();
+    expect(first.verify).toEqual({ action: "continue", round: "R1" });
+    h.plugin.app.vault.read = () => Promise.resolve(source.replace("Question 1", "Question 2"));
+    const other = await h.data.inspectRoundRecovery();
+    expect(other.verify).toEqual(first.verify);
+    expect(other.pending).toEqual(first.pending);
+    const eventId = first.pending.event.event_id;
+    const choice = { action: "continue", originalSubject: "数学", reviewed: first.pending } as const;
+    expect((await h.data.recoverRound(eventId, choice)).status).toBe("pending");
+    h.plugin.app.vault.read = () => Promise.resolve(source);
+    expect((await h.data.recoverRound(eventId, { ...choice, reviewed: other.pending })).status).toBe("pending");
+    expect(h.trace).toEqual(["pending"]);
+    expect((await h.data.recoverRound(eventId, choice)).status).toBe("committed");
+    expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+    expect(JSON.stringify(h.disk)).not.toContain("Question 1");
+});
+
+test.each(["unchanged", "edited", "two versions"])("a copied v2 receipt after inspection: %s", async state => {
+    const h = await setup(1, "interrupt");
+    await h.data.completeRound(h.input);
+    await h.reload();
+    const { pending } = await h.data.inspectRoundRecovery();
+    const eventId = pending.event.event_id;
+    const choice = { action: "continue", originalSubject: "数学", reviewed: clone(pending) } as const;
+    if (state !== "unchanged") {
+        h.plugin.app.vault.read = () => Promise.resolve(source.replace("Question 1", "Question 2"));
+        if (state === "two versions") {
+            await h.data.inspectRoundRecovery();
+            h.plugin.app.vault.read = () => Promise.resolve(source);
+        }
+        expect((await h.data.recoverRound(eventId, choice)).status).toBe("pending");
+        expect(h.trace).toEqual(["pending"]);
+        h.plugin.app.vault.read = () => Promise.resolve(source);
+    }
+    // A fresh confirmation from an actual inspection is still available.
+    const reviewed = state === "unchanged" ? choice.reviewed : (await h.data.inspectRoundRecovery()).pending;
+    expect((await h.data.recoverRound(eventId, { ...choice, reviewed })).status).toBe("committed");
+    expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
 });

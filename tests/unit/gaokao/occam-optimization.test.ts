@@ -54,6 +54,7 @@ function setupManager() {
         register: jest.fn(),
         isInitialized: true,
         app: {
+            vault: { getAbstractFileByPath: (path: string) => (path === file.path ? file : null) },
             workspace: {
                 getActiveFile: () => file,
             },

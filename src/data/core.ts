@@ -314,32 +314,23 @@ export class OsrCore {
         noteFile: ISRNoteTFile,
         response: ReviewResponse,
         settings: SRSettings,
+        commit?: (
+            before: RepItemScheduleInfo | null,
+            calculate: () => RepItemScheduleInfo,
+        ) => Promise<RepItemScheduleInfo>,
     ): Promise<void> {
-        // Get the current schedule for the note (null if new note)
-        const originalNoteSchedule: RepItemScheduleInfo | null =
-            await this.readNoteSchedule(noteFile);
-
-        // Calculate the new/updated schedule
-        let noteSchedule: RepItemScheduleInfo;
-        if (originalNoteSchedule === null) {
-            noteSchedule = SRAlgorithm.getInstance().noteCalcNewSchedule(
-                noteFile.path,
-                this.osrNoteGraph,
-                response,
-                this._dueDateNoteHistogram,
+        const originalNoteSchedule = await this.readNoteSchedule(noteFile);
+        // Updating an existing schedule also changes the ease cache. A conditional
+        // writer must check its preconditions before invoking the scheduler.
+        const calculate = () => originalNoteSchedule === null
+            ? SRAlgorithm.getInstance().noteCalcNewSchedule(
+                noteFile.path, this.osrNoteGraph, response, this._dueDateNoteHistogram,
+            )
+            : SRAlgorithm.getInstance().noteCalcUpdatedSchedule(
+                noteFile.path, originalNoteSchedule, response, this._dueDateNoteHistogram,
             );
-        } else {
-            noteSchedule = SRAlgorithm.getInstance().noteCalcUpdatedSchedule(
-                noteFile.path,
-                originalNoteSchedule,
-                response,
-                this._dueDateNoteHistogram,
-            );
-        }
-
-        // Store away the new schedule info
-        await this.writeNoteSchedule(noteFile, noteSchedule);
-
+        const noteSchedule = commit ? await commit(originalNoteSchedule, calculate) : calculate();
+        if (!commit) await this.writeNoteSchedule(noteFile, noteSchedule);
         await this.refreshAfterNoteSchedule(noteFile, originalNoteSchedule, noteSchedule, settings);
     }
 
