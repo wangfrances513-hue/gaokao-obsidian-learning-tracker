@@ -12,7 +12,7 @@ Turn a worked example into a question you can try again. Keep the original page,
 >
 > This independent fork shares its plugin ID with Spaced Repetition. Use a separate vault if you already run the upstream plugin. Avoid **Update all** and upstream upgrades for this ID. [Safe installation and recovery](docs/product/install.md)
 
-**Building from source?** This checkout includes additional checks for missing conditions, answer leakage and PDF page selection. The download above still points to the published release. See [build and test](docs/product/development.md) for the differences and the optional offline material checks.
+**Building from source?** This checkout includes additional checks for missing material, answer leakage, PDF page selection and interrupted review writes. The download above still points to the published release. See [build and test](docs/product/development.md) for the differences and the optional offline material checks.
 
 ## A study session in practice
 

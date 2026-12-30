@@ -85,6 +85,34 @@ describe("T12 T14 shared save/readback boundary", () => {
         expect(h.plugin.saveData).toHaveBeenCalledTimes(1);
     });
 
+    test("external history during the note check survives the pending write", async () => {
+        const h = await harness();
+        const external = { ...h.disk.gaokao, learningEvents: [pending.event] };
+        await expect(h.store.withGaokaoTransaction(async (tx) => {
+            await tx.save({ ...tx.data, pendingRoundCommit: pending }, {
+                path: pending.event.source_path,
+                verify: () => h.replaceDisk({ ...h.disk, gaokao: external }),
+            });
+        })).rejects.toThrow(/外部变化/);
+        expect(h.disk.gaokao).toEqual(external);
+        expect(h.plugin.saveData).not.toHaveBeenCalled();
+    });
+
+    test("a pending receipt cannot redirect verification of a separate manual event", async () => {
+        const h = await harness();
+        const checked: string[] = [];
+        const watch = (path: string) => () => { checked.push(path); };
+        const manager = new GaokaoManager({ getData: () => h.store.pluginData.gaokao,
+            transact: (operation) => h.store.withGaokaoTransaction(operation, watch) });
+        manager.updateEntitySource("manual.md", { gaokao_id: "other", entity_type: "knowledge_point", subject: "物理" });
+        await h.store.withGaokaoTransaction(async (tx) => await tx.save({ ...tx.data, pendingRoundCommit: pending }));
+        const result = await manager.recordForPath("manual.md", { event_type: "practice" });
+        expect(result.status).toBe("recorded");
+        expect(checked).toEqual(["manual.md"]);
+        expect(h.disk.gaokao.pendingRoundCommit).toEqual(pending);
+        expect(h.disk.gaokao.learningEvents[0].source_path).toBe("manual.md");
+    });
+
     test("external event change is detected before a settings overwrite", async () => {
         const h = await harness();
         h.replaceDisk({ ...h.disk, gaokao: { ...h.disk.gaokao, learningEvents: [pending.event] } });

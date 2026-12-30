@@ -24,7 +24,7 @@ Use a [clean build](development.md) in a disposable vault with synthetic notes a
 
 ## Upgrade an existing GAOKAO installation
 
-Wait until all writes finish. Close Obsidian and preserve the entire vault, including the plugin directory, its current `data.json` and attachments. Match the checksums to the version you downloaded. The [published checksums for gaokao.3](../releases/0.1.0-rc.1-gaokao.3-artifacts.json) apply only to that release. On macOS run `shasum -a 256 main.js manifest.json styles.css` in the extracted directory.
+Wait until all writes finish and resolve any pending review in the version that created it. If recovery is uncertain, preserve the entire vault and investigate in a copy before changing versions. Close Obsidian and preserve the entire vault, including the plugin directory, its current `data.json` and attachments. Match the checksums to the version you downloaded. The [published checksums for gaokao.3](../releases/0.1.0-rc.1-gaokao.3-artifacts.json) apply only to that release. On macOS run `shasum -a 256 main.js manifest.json styles.css` in the extracted directory.
 
 Replace only the three release files together. Keep your data and settings. After reopening, verify the commands, an existing record, its current review state and a source link. An installation managed by a separate pinned release process must use that process instead.
 

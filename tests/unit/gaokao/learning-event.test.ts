@@ -3,10 +3,12 @@
 import {
     createLearningEvent,
     getLearningEventHistory,
+    isRoundEvidence,
     LearningEvent,
     MISTAKE_TYPES,
     validateLearningEventInput,
 } from "src/gaokao/learning-event";
+import { evidenceIssue } from "src/gaokao/review-flow";
 
 const fixedFactory = {
     createId: () => "123e4567-e89b-42d3-a456-426614174000",
@@ -154,4 +156,98 @@ describe("GAOKAO learning events", () => {
         history[0].source_path = "mutated.md";
         expect(events[0].source_path).toBe("旧路径.md");
     });
+});
+
+const valid = { ref: "卷Ⅰ 第2题", performed_at: "2024-02-29T09:00:00+08:00" };
+test.each([
+    "2023-02-29T09:00Z",
+    "1900-02-29T09:00Z",
+    "2024-04-31T09:00Z",
+    "2024-02-29T24:00Z",
+    "2024-02-29T12:60Z",
+    "2024-02-29T09:00:60Z",
+    "2024-02-29T09:00:00+24:00",
+    "2024-02-29T09:00:00-01:60",
+    "2024-02-29T09:00:00",
+    "2024-02-29Z",
+])("invalid local activity %s", (performed_at) => {
+    expect(isRoundEvidence({ ...valid, performed_at })).toBe(false);
+    expect(isRoundEvidence(valid)).toBe(true);
+});
+test.each([
+    "2000-02-29T23:59Z",
+    "2024-02-29T00:00:00+14:00",
+    "2024-02-29T23:59:59.999-03:30",
+    "2024-02-29T09:00:00.123456Z",
+    "2024-02-29 09:00+05:45",
+])("valid zoned timestamp %s", (performed_at) => {
+    expect(isRoundEvidence({ ...valid, performed_at })).toBe(true);
+});
+test.each([
+    "\u200b",
+    " \r\n\t",
+    "\u00ad",
+    "\u0301",
+    "\u200c\u200d",
+    "\u2800",
+    "\u3164",
+    "\u0000\u2066\ufe0f",
+])("rejects blank reference %#", (ref) => {
+    expect(isRoundEvidence({ ...valid, ref })).toBe(false);
+    expect(isRoundEvidence({ ...valid, ref: ref + "题" })).toBe(true);
+});
+
+test("same location and instant cannot be reused under a different zone or spacing", () => {
+    const prior: LearningEvent = {
+        event_id: "prior",
+        entity_id: "synthetic",
+        event_type: "review",
+        timestamp: "2024-02-28T00:00:00Z",
+    };
+    const history: LearningEvent[] = [
+        { ...prior, event_id: "ordinary", event_type: "practice", evidence: valid },
+    ];
+    const duplicate = { ref: " 卷Ⅰ  第2题 ", performed_at: "2024-02-29T01:00:00Z" };
+    const now = "2024-03-01T00:00:00Z";
+    expect(evidenceIssue(duplicate, "R4", prior, now, history)).toContain("已有记录");
+    expect(
+        evidenceIssue({ ...duplicate, ref: "卷Ⅰ 第\u200b2题" }, "R4", prior, now, history),
+    ).toContain("已有记录");
+    expect(evidenceIssue({ ...duplicate, ref: "卷Ⅰ 第3题" }, "R4", prior, now, history)).toBeNull();
+});
+
+test("new activity compares sub-millisecond boundaries without rounding across a zone", () => {
+    const prior: LearningEvent = {
+        event_id: "prior",
+        entity_id: "synthetic",
+        event_type: "review",
+        timestamp: "2024-02-29T00:00:00.000Z",
+    };
+    const check = (time: string) =>
+        evidenceIssue(
+            { ...valid, performed_at: "2024-02-29T" + time + "+08:00" },
+            "R4",
+            prior,
+            "2024-02-29T01:00:00.000Z",
+            [],
+        );
+    expect(check("08:00:00.000001")).toBeNull();
+    expect(check("09:00:00.000000")).toBeNull();
+    expect(check("09:00:00.000001")).toBeTruthy();
+});
+
+test("a history view cannot mutate the underlying activity or schedule receipt", () => {
+    const event: LearningEvent = {
+        event_id: "prior",
+        entity_id: "synthetic",
+        event_type: "practice",
+        timestamp: "2024-02-29T01:30:00Z",
+        schedule_after: { due: "2024-03-01", interval: 1, ease: 240 },
+        evidence: { ...valid },
+    };
+    const [view] = getLearningEventHistory([event], event.entity_id);
+    view.schedule_after.interval++;
+    view.evidence.ref = "Other";
+    expect(event.schedule_after.interval).toBe(1);
+    expect(event.evidence).toEqual(valid);
 });

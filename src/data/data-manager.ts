@@ -8,7 +8,7 @@ import { NoteDataStoreAlgorithmOsr } from "src/data/data-store/notes-data-store/
 import { NotesDataStore } from "src/data/data-store/notes-data-store/notes-data-store";
 import { QuestionPostponementList } from "src/data/data-structures/card/questions/question-postponement-list";
 import { TopicPath } from "src/data/data-structures/deck/topic-path";
-import { ISRNoteTFile, readRoundScheduleFrontmatter, receiptFromSchedule, scheduleFromReceipt,SRNoteTFile } from "src/data/data-structures/file/note-file";
+import { ISRNoteTFile, readRoundScheduleFrontmatter, receiptFromSchedule, scheduleFromReceipt, SRNoteTFile, StaleReviewError } from "src/data/data-structures/file/note-file";
 import { PluginData } from "src/data/plugin-data";
 import { PluginDataManager } from "src/data/plugin-data-manager";
 import { SettingsUtil, SRSettings } from "src/data/settings";
@@ -22,10 +22,12 @@ import {
     runScheduledReviewWorkflow,
 } from "src/gaokao/feedback";
 import {
+    copyRecoveryChoice, copyRoundInput,
     GaokaoManager,
     RecordLearningEventResult,
+    reviewIdentity,
     reviewResponseToRating,
-    RoundCommitIO, RoundTarget,
+    RoundCommitIO, RoundRecoveryChoice, RoundTarget,
 } from "src/gaokao/gaokao-manager";
 import { LearningEvent, LearningEventInput, ReviewRating } from "src/gaokao/learning-event";
 import { RoundCompletionInput, sameRoundData } from "src/gaokao/review-flow";
@@ -82,8 +84,26 @@ export class DataManager {
         this.settingsManager = settingsManager;
         this.gaokaoManager = new GaokaoManager({
             getData: () => this.pluginDataManager.pluginData.gaokao,
-            transact: async (operation) => await this.pluginDataManager.withGaokaoTransaction(operation),
+            transact: async (operation) => await this.pluginDataManager.withGaokaoTransaction(
+                operation, (path) => this.watchNote(path),
+            ),
         });
+    }
+
+    // The final plugin-data read must not silently invalidate a note just
+    // checked from disk. Obsidian's TFile and its stat are mutable objects.
+    private watchNote(path: string): () => void {
+        const vault = this.plugin.app.vault;
+        const note = vault.getAbstractFileByPath(path);
+        if (!(note instanceof TFile)) throw new StaleReviewError("记录目标已不可用。");
+        const mtime = note.stat?.mtime;
+        const size = note.stat?.size;
+        return () => {
+            if (vault.getAbstractFileByPath(path) !== note || note.path !== path ||
+                note.stat?.mtime !== mtime || note.stat?.size !== size) {
+                throw new StaleReviewError("保存期间原笔记已改变。");
+            }
+        };
     }
 
     /**
@@ -319,11 +339,18 @@ export class DataManager {
         this.gaokaoManager.rebuildIndex(sources);
         const resolved = this.resolveGaokaoEntity(entityId);
         if (!resolved || this.getGaokaoIdPaths(entityId).length !== 1) throw new Error("gaokao_id 当前不唯一或无效。");
-        const file = this.plugin.app.vault.getAbstractFileByPath(resolved.path);
+        return await this.readSelectedTarget(entityId, resolved.path, resolved.entity.subject);
+    }
+
+    private async readSelectedTarget(entityId: string, path: string, subject: string): Promise<RoundTarget> {
+        const file = this.plugin.app.vault.getAbstractFileByPath(path);
         if (!(file instanceof TFile)) throw new Error("目标文件不可用。");
         const metadata = await this.createSRNoteTFile(file).readPersistentMetadata();
         this.assertRoundEligibility(file, entityId, metadata.frontmatter, metadata.tags);
-        return { entityId, path: file.path, schedule: readRoundScheduleFrontmatter(metadata.frontmatter) };
+        if (!subject || file.path !== path || metadata.frontmatter.subject !== subject) {
+            throw new Error("目标路径或学科在核对期间改变。");
+        }
+        return { entityId, path, subject, schedule: readRoundScheduleFrontmatter(metadata.frontmatter) };
     }
 
     private assertRoundEligibility(file: TFile, entityId: string, frontmatter: Record<string, unknown>, tags: string[]): void {
@@ -351,27 +378,34 @@ export class DataManager {
             prepareSchedule: (target, response) => receiptFromSchedule(this.osrCore.prepareRoundSchedule(
                 target.path, scheduleFromReceipt(target.schedule), response,
             )),
-            writeSchedule: async (pending) => {
-                const target = await this.resolveRoundTarget(pending.event.entity_id);
-                if (target.path !== pending.event.source_path || !sameRoundData(target.schedule, pending.schedule_before)) {
-                    throw new Error("提交前身份、路径或 expected before 已改变。");
-                }
-                const file = this.plugin.app.vault.getAbstractFileByPath(target.path);
+            readSelected: async (entityId, path, subject) => await this.readSelectedTarget(entityId, path, subject),
+            writeSchedule: async (pending, subject) => {
+                const { entity_id: entityId, source_path: path } = pending.event;
+                if (!subject || !path) throw new Error("待核记录的学科或目标未确认。");
+                const file = this.plugin.app.vault.getAbstractFileByPath(path);
                 if (!(file instanceof TFile) || !pending.event.schedule_after) throw new Error("排期目标不可用。");
                 const srFile = this.createSRNoteTFile(file);
                 const metadata = await srFile.readPersistentMetadata();
+                if (file.path !== path || metadata.frontmatter.subject !== subject ||
+                    metadata.frontmatter.gaokao_id !== entityId ||
+                    !sameRoundData(readRoundScheduleFrontmatter(metadata.frontmatter), pending.schedule_before)) {
+                    throw new Error("排期写入前目标或原排期已改变。");
+                }
                 const beforeIdentity = { ...metadata.frontmatter };
                 for (const key of ["sr-due", "sr-interval", "sr-ease"]) delete beforeIdentity[key];
-                await srFile.compareAndSetRoundSchedule(target.entityId, pending.schedule_before, pending.event.schedule_after, (frontmatter) => {
+                await srFile.compareAndSetRoundSchedule(entityId, pending.schedule_before, pending.event.schedule_after, (frontmatter) => {
                     const currentIdentity = { ...frontmatter };
                     for (const key of ["sr-due", "sr-interval", "sr-ease"]) delete currentIdentity[key];
-                    if (!sameRoundData(beforeIdentity, currentIdentity)) throw new Error("提交当下身份或非调度元数据已改变。");
-                    this.assertRoundEligibility(file, target.entityId, frontmatter, metadata.tags);
+                    if (file.path !== path || frontmatter.subject !== subject || !sameRoundData(beforeIdentity, currentIdentity)) {
+                        throw new Error("提交当下身份或非调度元数据已改变。");
+                    }
+                    this.assertRoundEligibility(file, entityId, frontmatter, metadata.tags);
                 });
             },
-            refresh: async (event) => {
+            refresh: async (event, subject) => {
                 const target = await this.resolveRoundTarget(event.entity_id);
-                if (!sameRoundData(target.schedule, event.schedule_after)) throw new Error("已提交事件的排期发生外部变化。");
+                if (!subject || target.subject !== subject || target.path !== event.source_path ||
+                    !sameRoundData(target.schedule, event.schedule_after)) throw new Error("已提交事件的目标或排期发生外部变化。");
                 const file = this.plugin.app.vault.getAbstractFileByPath(target.path);
                 const schedule = scheduleFromReceipt(target.schedule);
                 if (!(file instanceof TFile) || !schedule) throw new Error("派生状态目标不可用。");
@@ -383,15 +417,21 @@ export class DataManager {
     }
 
     async completeRound(input: RoundCompletionInput) {
-        const result = this.roundScheduleQueue.then(async () => await this.gaokaoManager.commitRound(input, this.roundIO()));
+        const confirmed = copyRoundInput(input);
+        const result = this.roundScheduleQueue.then(async () => sameRoundData(input, confirmed)
+            ? await this.gaokaoManager.commitRound(confirmed, this.roundIO())
+            : { status: "blocked" as const, issue: "排队期间确认内容已改变，请重新核对。" });
         this.roundScheduleQueue = result.then((): void => undefined, (): void => undefined);
         return await result;
     }
 
     async inspectRoundRecovery() { return await this.gaokaoManager.inspectRoundRecovery(this.roundIO()); }
 
-    async recoverRound(eventId: string, choice: "continue" | "record") {
-        const result = this.roundScheduleQueue.then(async () => await this.gaokaoManager.recoverRound(eventId, choice, this.roundIO()));
+    async recoverRound(eventId: string, choice: RoundRecoveryChoice) {
+        const decision = copyRecoveryChoice(choice);
+        const result = this.roundScheduleQueue.then(async () => sameRoundData(choice, decision)
+            ? await this.gaokaoManager.recoverRound(eventId, decision, this.roundIO())
+            : { status: "pending" as const, issue: "恢复确认内容有变，请重新核对。" });
         this.roundScheduleQueue = result.then((): void => undefined, (): void => undefined);
         return await result;
     }
@@ -400,8 +440,24 @@ export class DataManager {
         note: TFile,
         input: Omit<LearningEventInput, "entity_id" | "source_path">,
     ): Promise<RecordLearningEventResult> {
-        this.updateGaokaoFile(note);
-        return await this.gaokaoManager.recordForPath(note.path, input);
+        const selected = reviewIdentity(note.path, this.inspectGaokaoFile(note));
+        return await this.gaokaoManager.recordForPath(selected.path, input,
+            () => this.verifyHistoryTarget(note, selected));
+    }
+
+    /** Read the note from disk inside the serialized history write. */
+    private async verifyHistoryTarget(
+        note: TFile,
+        selected: ReturnType<typeof reviewIdentity>,
+        saved?: ReturnType<typeof receiptFromSchedule>,
+    ): Promise<void> {
+        const file = this.createSRNoteTFile(note);
+        const { frontmatter } = await file.readPersistentMetadata();
+        if (this.plugin.app.vault.getAbstractFileByPath(selected.path) !== note ||
+            !file.matchesReviewTarget(selected, frontmatter) ||
+            (saved && !sameRoundData(readRoundScheduleFrontmatter(frontmatter), saved))) {
+            throw new StaleReviewError("保存时目标或排期已变更，未追加记录。");
+        }
     }
 
     /**
@@ -501,9 +557,27 @@ export class DataManager {
         } else if (inspectionAtEntry.status !== "ordinary") {
             new Notice("GAOKAO 身份无效或重复，停止评分。", 10000); return;
         }
-        const result = this.roundScheduleQueue.then(async () => await this.saveLegacyNoteReviewResponse(note, response));
-        this.roundScheduleQueue = result.then((): void => undefined, (): void => undefined);
-        const completed = await result;
+        const selected = reviewIdentity(note.path, inspectionAtEntry);
+        // Acquire before enqueueing. Within a serial queue two clicks never overlap.
+        const enqueue = () => {
+            const result = this.roundScheduleQueue.then(async () => {
+                if (!sameRoundData(selected, reviewIdentity(note.path, this.inspectGaokaoFile(note)))) {
+                    new Notice("等待期间复习目标已变更，未写入排期。请重新核对。", 10000);
+                    return false;
+                }
+                return await this.saveLegacyNoteReviewResponse(note, response);
+            });
+            this.roundScheduleQueue = result.then((): void => undefined, (): void => undefined);
+            return result;
+        };
+        const guarded = inspectionAtEntry.status === "valid"
+            ? await this.gaokaoReviewSubmissionGuard.run(note.path, enqueue)
+            : { status: "started" as const, value: await enqueue() };
+        if (guarded.status === "duplicate") {
+            new Notice("GAOKAO：本次复习正在记录，请勿重复提交。");
+            return;
+        }
+        const completed = guarded.value;
         // Release the scheduling queue before navigation can offer pending recovery.
         if (completed && this.settingsManager.settings.autoNextNote) {
             await this.plugin.nextNoteReviewHandler.autoReviewNextNote();
@@ -524,7 +598,7 @@ export class DataManager {
         if (this.plugin.nextNoteReviewHandler === null)
             throw new Error("Next note review handler not initialized!!!");
 
-        const noteSrTFile: ISRNoteTFile = this.createSRNoteTFile(note);
+        const noteSrTFile = this.createSRNoteTFile(note);
 
         if (SettingsUtil.isPathInFoldersToIgnore(this.settingsManager.settings, note.path)) {
             new Notice(t("NOTE_IN_IGNORED_FOLDER"));
@@ -537,66 +611,68 @@ export class DataManager {
             return false;
         }
 
-        const inspection = this.inspectGaokaoFile(note);
-        const rating = reviewResponseToRating(response);
-        const isValidGaokaoReview =
-            rating !== null && inspection.status === "valid" && inspection.entity !== undefined;
-
-        if (isValidGaokaoReview && inspection.entity) {
-            const entity = inspection.entity;
-            const guarded = await this.gaokaoReviewSubmissionGuard.run(note.path, async () => {
-                const workflow = await runScheduledReviewWorkflow({
-                    schedule: async () => {
-                        await this.osrCore.saveNoteReviewResponse(
-                            noteSrTFile,
-                            response,
-                            this.settingsManager.settings,
-                        );
-                    },
-                    captureFeedback: async () => {
-                        if (this.gaokaoReviewFeedbackProvider === null) {
-                            return null;
-                        }
-                        return await this.gaokaoReviewFeedbackProvider({
-                            notePath: note.path,
-                            subject: entity.subject,
-                            rating,
-                            visibleRating: this.getVisibleRating(response),
-                        });
-                    },
-                    recordEvent: async (feedback) =>
-                        await this.gaokaoManager.recordReviewForPath(note.path, response, feedback),
-                });
-                if (workflow.captureError !== undefined) {
-                    console.warn(
-                        "GAOKAO: Optional feedback capture failed; the semantic rating was still recorded.",
-                        workflow.captureError,
-                    );
-                }
-                this.showReviewRecordingResult(
-                    workflow.recordResult,
-                    entity.subject,
-                    rating,
-                    this.getVisibleRating(response),
-                    workflow.feedback,
-                );
-            });
-            if (guarded.status === "duplicate") {
-                new Notice("GAOKAO：本次复习正在记录，请勿重复提交。");
-                return false;
+        const selected = reviewIdentity(note.path, current);
+        const matches = (fm: Record<string, unknown>) =>
+            this.plugin.app.vault.getAbstractFileByPath(selected.path) === note &&
+            noteSrTFile.matchesReviewTarget(selected, fm);
+        let saved: ReturnType<typeof receiptFromSchedule>;
+        const schedule = () => this.osrCore.saveNoteReviewResponse(
+            noteSrTFile, response, this.settingsManager.settings,
+            async (before, calculate) => {
+                const result = await noteSrTFile.commitLegacyReview(before, calculate, matches);
+                saved = receiptFromSchedule(result);
+                return result;
+            },
+        );
+        try {
+            const rating = reviewResponseToRating(response);
+            if (rating === null || current.status === "ordinary") {
+                await schedule();
+                new Notice(t("RESPONSE_RECEIVED"));
+                return true;
             }
-        } else {
-            await this.osrCore.saveNoteReviewResponse(
-                noteSrTFile,
-                response,
-                this.settingsManager.settings,
+            const entity = current.entity;
+            const workflow = await runScheduledReviewWorkflow({
+                schedule,
+                captureFeedback: async () => {
+                    if (this.gaokaoReviewFeedbackProvider === null) {
+                        return null;
+                    }
+                    return await this.gaokaoReviewFeedbackProvider({
+                        notePath: note.path,
+                        subject: entity.subject,
+                        rating,
+                        visibleRating: this.getVisibleRating(response),
+                    });
+                },
+                recordEvent: async (feedback): Promise<RecordLearningEventResult | null> => {
+                    const actual = reviewIdentity(note.path, this.inspectGaokaoFile(note));
+                    if (!sameRoundData(selected, actual)) {
+                        throw new StaleReviewError("排期写入后复习目标或排期改变。未追加记录，请核对原记录，不要重复评分。");
+                    }
+                    return await this.gaokaoManager.recordReviewForPath(selected.path, response, feedback,
+                        saved && (() => this.verifyHistoryTarget(note, selected, saved)));
+                },
+            });
+            if (workflow.captureError !== undefined) {
+                console.warn(
+                    "GAOKAO: Optional feedback capture failed.",
+                    workflow.captureError,
+                );
+            }
+            this.showReviewRecordingResult(
+                workflow.recordResult,
+                entity.subject,
+                rating,
+                this.getVisibleRating(response),
+                workflow.feedback,
             );
-            const eventResult = await this.gaokaoManager.recordReviewForPath(note.path, response);
-            this.reportGaokaoEventResult(eventResult);
-            new Notice(t("RESPONSE_RECEIVED"));
+            return workflow.recordResult?.status === "recorded";
+        } catch (error: unknown) {
+            if (!(error instanceof StaleReviewError)) throw error;
+            new Notice(error.message, 10000);
+            return false;
         }
-
-        return true;
     }
 
     private showReviewRecordingResult(

@@ -46,7 +46,7 @@
     ["R2", "Choose the correct option (A, B or C).", true],
     ["R2", "Find x.\nAnswer Key （Ｄ）", false],
     ["R2", "Find x.\nＣｏｒｒｅｃｔ ａｎｓｗｅｒ\n（Ａ）", false],
-    ["R2", "求解。\n正\u202e确选项（B）", false],
+    ["R2", "求解。\n正‮确选项（B）", false],
     ["R2", "求函数的解析式及 $−π<θ≤π$ 内的零点。", true],
     ["R2", "已知 $x₁²+x₂²<α³$，求取值范围。", true],
     ["R2", "$0<θ<90°$<script>bad()</script>", false],
@@ -66,5 +66,228 @@
     ["R3", "- Movement\n- Time\n- **Correct option** (B)", false],
     ["R3", "- Movement\n- Time\n- Answer key: A", false],
     ["R3", "- 解析几何\n- $0<θ<90°$\n- 位置", true],
-    ["R3", "- 对象\n- 边界\n- 观察装置示意图", false]
+    ["R3", "- 对象\n- 边界\n- 观察装置示意图", false],
+    ["R2", "选出偶数。\nA. 3 B. 4（正确） C. 5", false],
+    ["R2", "Which number is even?\nA. 1\nB. 2 (correct)", false],
+    ["R2", "选出偶数。\nA. 3【错误】 B. 4", false],
+    ["R2", "选择一项。A.（正确） B.（错误）", true],
+    ["R2", "选出偶数。\nA. 3 B. 4\n只有 Ｂ 符合题意。", false],
+    ["R2", "若只有 B 符合题意，请解释理由。", true],
+    ["R2", "只有 B 符合题意吗？", true],
+    ["R3", "- 对象\n- 约束\n- B 项符合题意", false],
+    ["R2", "求方程的实根。\nx=±4。", false],
+    ["R2", "求方程的实根。\n解集为 {−4, 4}。", false],
+    ["R3", "- 定义域\n- 代回\n- x=±4", false],
+    ["R2", "若 x=±4，请求 x²。", true],
+    [
+        "R2",
+        "A solution is prepared by dissolving 3 g of salt in 27 g of water. Find its mass fraction.",
+        true
+    ],
+    ["R2", "The solution is placed in a water bath. What is observed?", true],
+    ["R2", "A solution is prepared by mixing salt and water. The solution is 3.", false],
+    ["R2", "The solution is placed in a water bath.\nAnswer: B", false],
+    ["R2", "The solution is 3. The sample contains 5 g of salt.", false],
+    ["R2", "已知 x<y，y<z，判断 x 与 z 的大小关系。", true],
+    ["R2", "已知 x<y title=\"answer\">，求 x。", false],
+    ["R2", "已知 x<a>，求 x。", false],
+    ["R2", "已知 x<img，判断 x 的范围。", false],
+    ["R2", "选择较大者。\nA：12\nB：18（正确）", false],
+    ["R2", "将下列句子翻译成中文：\nThe answer is written on the board.", true],
+    ["R2", "Translate into Chinese: The answer is printed on the card.", true],
+    ["R2", "Translate into Chinese: The answer is B.", false],
+    ["R2", "将下列句子翻译成中文：\nThe answer is written on the board: 32.", false],
+    ["R2", "选择最小的数。\nA  26\nB  15（正确）", false],
+    [
+        "R2",
+        "A solution is prepared from 2.5 g of sugar and 50 g of water. What is its mass fraction?",
+        true
+    ],
+    ["R2", "选出能被 5 整除的数。\nA  12    B  15    C  17", true],
+    ["R2", "选出能被 5 整除的数。\nA  12    B  15（正确）    C  17", false],
+    ["R2", "Which word has four letters?\nA  sun\tB  moon (correct)\tC  cloud", false],
+    ["R2", "判断命题“每个偶数都是 4 的倍数”。\nＡ　（正确）　Ｂ　（错误）", true],
+    [
+        "R2",
+        "Rate the statement ‘A square has four sides.’\nA. (correct) (✓)    B. (incorrect)",
+        false
+    ],
+    ["R2", "已知命题 A 正确、命题 B 错误，判断“非 A 或 B”的真假。", true],
+    [
+        "R2",
+        "A solution is prepared from 0.025 mol of salt in a final volume of 0.50 L. Find the molarity.",
+        true
+    ],
+    [
+        "R2",
+        "A solution is prepared from 0.025 mol of salt in a final volume of 0.50 L. Find the molarity.\nThe solution is 0.050 mol/L.",
+        false
+    ],
+    ["R2", "下列哪一个数最小？\nA、27\nB、16【正解】\nC、38", false],
+    ["R2", "The solution is blue at room temperature. Which metal ions might be present?", true],
+    ["R2", "Calculate the mass of dry salt in the sample.\nThe solution is 17 g.", false],
+    ["R2", "选出一个完全平方数。\nA：14　B：25（正解）　C：32", false],
+    ["R2", "Decide whether 8 is prime.\n(A) True    (B) False", true],
+    ["R2", "Decide whether 8 is prime.\n(A) True    (B) False ✅", false],
+    ["R2", "给定记录“甲（正确）、乙（错误）”，求两次作答的正确率。", true],
+    ["R2", "The solution is pale green at 18.5 °C. Convert the temperature to kelvin.", true],
+    [
+        "R2",
+        "The solution is pale green at 18.5 °C. Convert the temperature to kelvin.\nThe solution is 291.65 K.",
+        false
+    ],
+    [
+        "R2",
+        "If the solution is yellow after adding an indicator, record Y. If it is purple, record P. What code is used for yellow?",
+        true
+    ],
+    [
+        "R2",
+        "A solution is orange before dilution. Its volume increases from 3 mL to 12 mL. Find the dilution factor.",
+        true
+    ],
+    ["R2", "选出较短的记号。\nA  t\nB  tag【错解】", false],
+    ["R2", "The solution is amber. The answer is 3.", false],
+    ["R2", "What is the result?\nThe solution is green at 20 °C.", false],
+    ["R2", "The solution is green at 298 K. Compare the readings.", true],
+    ["R2", "Choose the longer label.\nA. ✓ alpha (correct)\nB. beta", false],
+    ["R2", "Choose one sign.\nA. ✓\nB. ✘", true],
+    ["R2", "Choose an option.\nA. short ✔ B. long", false],
+    ["R2", "State the colour after heating.\nThe solution is blue after heating.", false],
+    ["R2", "What colour is observed after heating?\n1. The solution is blue after heating.", false],
+    ["R2", "The solution is blue after heating. State the heating time.", true],
+    ["R2", "The solution is blue.\nWhat colour change follows heating?", true],
+    ["R2", "给定记录“A. 甲 ✓ B. 乙 ✘”，分别统计两种符号的个数。", true],
+    ["R2", "已知两条记录，统计打勾次数。\nA. 甲 ✓\nB. 乙 ✘", true],
+    ["R2", "Choose a label.\nA. ✓ alpha B. beta", false],
+    ["R2", "已知两项成绩记录，求总数量。\nA. 12 ✓\nB. 15 ✘", false],
+    ["R2", "给定记录“A. 甲 ✓ B. 乙 ✘”，统计符号的个数。\nA. 1 ✓\nB. 2 ✘", false],
+    ["R2", "Give the colour: The solution is red at low pressure.", false],
+    ["R2", "给定记录“A. 甲 ✓ B. 乙 ✘”，统计标注数。\n正确选项：A", false],
+    ["R2", "What is the colour?\nThe solution is red. What happens when heated?", false],
+    ["R2", "哪一项表示乘积？\nA、2√5\nB、3×7", true],
+    ["R2", "判断命题的真伪。\nA、√\nB、×", true],
+    ["R2", "按形状选择符号。\nA、√ B、×", true],
+    ["R2", "给定记录“A. 甲 √ B. 乙 ×”，统计标记的次数。", true],
+    ["R2", "完成选择。\nA、1（参考值）\nB、2（正确率 80%）", true],
+    ["R2", "选出较大的结果。\nA、2√5\nB、3×7 √", false],
+    ["R2", "选出较小的结果。\nＡ  2√5   Ｂ  3×7  ×", false],
+    ["R2", "选择符合条件的标记。\nA、√\nB、× （此项正确）", false],
+    ["R2", "选出较大的结果。\nA、2√5\nB、3×7【该选项正确】", false],
+    ["R2", "选出较大的结果。\nA、2√5\nB、3×7（本项正确，得3.5分）", false],
+    ["R3", "- 范围\n- 估算\n- B  3×7（正确，5分）", false],
+    ["R3", "- 范围\n- 估算\n- B. 3×7 √", false],
+    ["R2", "The solution is unstable at 36.2 °C. Which precaution is necessary?", true],
+    [
+        "R2",
+        "A technician collects a sample. The solution is clear under white light. Which change is visible under red light?",
+        true
+    ],
+    [
+        "R2",
+        "Water is added. The solution is turbid at room temperature. How will cooling affect it?",
+        true
+    ],
+    ["R2", "Identify the state after dilution. The solution is dilute.", false],
+    ["R2", "Determine whether the sample is acidic. The solution is acidic.", false],
+    ["R2", "What happens after stirring? The solution is mixed with water.", false],
+    [
+        "R2",
+        "The solution is unstable at 35.7 °C. What happens when cooled? The solution is neutral.",
+        false
+    ],
+    ["R2", "Classify this liquid. The solution is neutral. What happens after heating?", false],
+    ["R2", "The solution is 1.25 mol/L at room temperature. Which volume is required?", false],
+    ["R2", "A technician collects a sample. The solution is 7.1. Which change follows?", false],
+    ["R2", "What happens when the solution is filtered?", true],
+    [
+        "R2",
+        "Which observation fits?\nA. The solution is acidic.\nB. The solution is alkaline.",
+        true
+    ],
+    [
+        "R2",
+        "Which observation fits?\nA. The solution is acidic.\nB. The solution is alkaline.\nThe solution is alkaline.",
+        false
+    ],
+    [
+        "R2",
+        "Which observation fits?\nA. The solution is acidic.\nB. The solution is alkaline. (correct)",
+        false
+    ],
+    [
+        "R2",
+        "Which prediction is plausible?\nA: The solution is orange.\nB: The solution is blue.",
+        true
+    ],
+    [
+        "R2",
+        "Which prediction is plausible?\nA  The solution is orange.\nB  The solution is blue. (correct, 1 point)",
+        false
+    ],
+    ["R2", "A student must identify the product. The solution is alkaline.", false],
+    ["R2", "(2) Classify this liquid.\nThe solution is alkaline.", false],
+    [
+        "R2",
+        "Salt dissolves in water. The solution is cloudy at 23 °C. What changes at 50 °C?",
+        true
+    ],
+    ["R2", "比较各数值。\nA 2√5；B 3×7；C 2", true],
+    ["R2", "比较各数值。\nA 2√5；B 3×7（正确）；C 2", false],
+    ["R2", "比较各数值。\nA. 2√5；B. 3×7 ✓；C. 2", false],
+    ["R3", "- 范围\n- 长度\n- B. 3×7 ✓；", false],
+    [
+        "R2",
+        "Given: The solution is blue at room temperature. Which property changes when heated?",
+        true
+    ],
+    ["R2", "A student is asked to classify the liquid. The solution is acidic.", false],
+    ["R2", "The colour after heating is required. The solution is blue after heating.", false],
+    [
+        "R2",
+        "A student is given a flask. The solution is blue at room temperature. Which ions are present?",
+        true
+    ],
+    ["R2", "- Listen to the interview. Which gate is open?", false],
+    ["R2", "• 听下面一段对话，选出地点。", false],
+    ["R2", "Which is a command? A. Listen to the recording. B. The coach is here.", true],
+    ["R2", "Read the dialogue. Jo: Listen to the recording. Lee: Of course!", true],
+    ["R2", "Read the following options and listen to the conversation.", false],
+    ["R2", "The solution is viscous. What happens to it on dilution?", true],
+    ["R2", "The solution is in a cylinder. Which reading do we need?", true],
+    ["R2", "The solution is weakly alkaline. Which test would you perform?", true],
+    [
+        "R2",
+        "Read the following observations. The solution is heated to 30 °C. Which reading changes?",
+        true
+    ],
+    ["R2", "The solution is blue. Which change follows when the solution is stirred?", true],
+    ["R2", "Which answer fits the rule? A. correct B. incorrect", true],
+    ["R2", "Report your observation. The solution is weakly alkaline.", false],
+    ["R2", "The solution is 2.5 g at 25 °C. What changes?", false],
+    ["R2", "Find the appropriate term.\na red\nb grey (correct answer!)", false],
+    ["R2", "Identify the month. A. May B. March — wrong", false],
+    ["R2", "选出合适的单位。 A 米；B 分米（本题正确选项）", false],
+    ["R2", "选择数字。 A 8；B 9（正确！）", false],
+    ["R2", "判断各项。只有C是正确的。", false],
+    ["R2", "… · ？", false],
+    ["R3", "- 角度\n- 规律\n- C. low (correct answer)", false],
+    ["R3", "- 角度\n- 规律\n- A 3 B 4 ✓!", false],
+    [
+        "R2",
+        "Read the observations. The solution is cooled for several minutes. What happens to its density?",
+        true
+    ],
+    ["R2", "The solution is colourless. Select the indicator.", true],
+    ["R2", "The solution is stirred for half an hour. Which parameter is fixed?", true],
+    ["R2", "Choose the word on the card. A. (correct) B. (incorrect)", true],
+    ["R2", "State the property. The solution is colourless. Select the indicator.", false],
+    ["R2", "Select the larger value. A. 12 B. 15 (the correct choice)", false],
+    ["R2", "The solution is presented below. Determine the pH.", false],
+    ["R3", "- 次序\n- 大小\n- B. cold (the correct option)", false],
+    ["R2", "The solution is cooled slowly. Which property changes?", true],
+    ["R2", "The solution is alkaline. The pressure remains fixed. Select the indicator.", true],
+    ["R2", "The solution is eight. Solve the equation x + 4 = 12.", false],
+    ["R2", "The solution is obtained by adding two to both sides. Find the value of x.", false],
+    ["R2", "The solution is one. Which value satisfies the equation?", false]
 ]

@@ -42,11 +42,35 @@ Pass `project(root, positions, **key)` a trusted local root, a list of previousl
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `limits.independent`, `clean` | Explicit approval (`"yes"`) and the complete answer-free prompt.                                                                                                                                |
 | `files`                       | Reviewed relative paths mapped to SHA-256 digests, including the source. Keep the reviewed pins separately from incoming material.                                                              |
-| `source`, `evidence`          | Lists of source and withheld references. Register each selected attachment or exact PDF page in the former only.                                                                                |
+| `source`, `evidence`          | List source and withheld references separately. Pin withheld files too. Register a selected attachment or exact PDF page only in `source`.                                                      |
 | `clean_pages`, `media`        | Optional ordered lists of original `book.pdf#page=1` references and local image or audio paths. For listening, include `listening.track` with `listening.start` and `listening.end` in seconds. |
 | `delivery_pdf`                | Optional byte-identical copy of a booklet whose filename starts with the subject and `｜`. Use a SHA-256 filename under the subject folder. Register the same page on both files.               |
 
 Use only relative paths inside the trusted root. For example, `[page 1](<Books/Practice.pdf#page=1>)` must point to the selected page. Use the returned prompt as plain text. Explicit Markdown references to approved material become labels. The returned page and media locations and listening bounds are for the preparer. Inspect the indicated content and provide only the clean page, figure or excerpt to the learner. A valid file or time range cannot establish correspondence, legibility or the absence of answers. On any error, withhold the selection and check the source.
+
+### Checking a reviewed selection
+
+The preparer identifies the source and assembles the question. A reviewer checks the full prompt, shared text, exact edition and required files against the original, separately from the editable submission. Record every required dependency, including the precise track and interval for listening. A page label must agree with its link and the actual PDF. The tool decodes selected media and checks the files again before returning. A blank PDF page cannot supply a required diagram. A listening selection must contain a varying signal in at least one channel within the specified interval. Silence, a constant offset or a fragment without complete samples is insufficient. Listen to that exact interval and check the question against the recording. Signal variation alone cannot establish intelligibility or relevance.
+
+Withheld evidence follows file contents across names. For the same file, specify a distinct page as `#page=2` or a nonoverlapping interval in seconds as `#t=1.5,3`. Intervals include the start and exclude the end. An unknown attachment identity cannot establish that the evidence is separate.
+
+For a group of exercises, set `group` on each position. Store one digest per occurrence in a separate, reviewer-controlled record. Use independently checked values to call `group_digest` from the [checker](../../tools/verified_materials.py). Include all shared passages in `clean` in reading order. Supply optional fields exactly as reviewed. The following example assumes that `reviewed` contains the five identity fields, `group`, `clean`, `files` and any reviewed `clean_pages`, `media`, `listening` and `delivery_pdf`.
+
+```python
+# During review, keep this result outside the submitted positions.
+requirement = group_digest(**reviewed)
+
+# During selection, retrieve that pin using the trusted key and group.
+selection = project(root, positions, **key, group=group, requirement=requirement)
+```
+
+Do not derive the requirement from the submitted row. Missing group information or a mismatched pin blocks a grouped selection. Existing ungrouped selections still work with their original manual review requirement. They cannot detect a reviewer choosing a different valid excerpt. A pin checks consistency with the reviewed selection. A mistake shared by the source and the reviewer still requires an independent check.
+
+### Review write and recovery checks
+
+Confirm the original subject, path, identity and schedule before and during the conditional write. The scheduler supplies exactly one candidate. A pending v2 receipt retains the original event ID and schedule. In the same session, the plugin remembers the confirmed subject. After restart, verify the original subject and the exact pending receipt before continuing. If the schedule already landed, reconcile the existing event without scoring again. Test this sequence in a disposable vault, then reopen it with the previous build after recovery and compare the stored history.
+
+The plugin checks the selected note and compares the stored history again after asynchronous reads. It cannot lock out another program editing both files. If a conflict is detected, stop and reconcile the saved note and plugin data before retrying. Evidence for a new R4 or R5 receipt must be later than the previous round at millisecond precision so that existing v2 readers can replay it.
 
 ## Reporting issues
 

@@ -88,6 +88,7 @@ function shortPage() {
     const scroll = jest.fn();
     sheet.scrollIntoView = scroll;
     panel.getBoundingClientRect = () => new DOMRect(0, 0, 320, 840);
+    box.getBoundingClientRect = () => new DOMRect(0, 86, 320, 715);
     canvas.getBoundingClientRect = () => new DOMRect(0, 373, 318, 209);
     const native = { container: box, pagesCount: 84, currentPageNumber: 7 };
     const view = {
@@ -156,6 +157,114 @@ describe("short native PDF pages", () => {
             expect(x.native.currentPageNumber).toBe(7);
             expect(x.scroll).not.toHaveBeenCalled();
             expect(x.workspace.offref).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    test.each([
+        ["visible", new DOMRect(0, 86, 320, 535), true],
+        ["partially visible", new DOMRect(0, 218, 320, 252), true],
+        ["above the canvas", new DOMRect(0, 86, 320, 210), false],
+        ["only a sliver", new DOMRect(0, 86, 320, 301), false],
+        ["beside the canvas", new DOMRect(319, 86, 1, 535), false],
+        ["only a narrow strip", new DOMRect(310, 86, 10, 535), false],
+    ] as const)("use the inner PDF viewport when %s", async (_, viewport, visible) => {
+        const x = shortPage();
+        x.native.container.getBoundingClientRect = () => viewport;
+        x.input.value = "6";
+        x.native.currentPageNumber = 6;
+        const task = x.run();
+        await jest.advanceTimersByTimeAsync(5300);
+        await task;
+        expect(Notice).toHaveBeenCalledTimes(visible ? 0 : 1);
+        expect(x.scroll).not.toHaveBeenCalled();
+    });
+
+    test.each(["clipped", "hidden", "concealed", "stale", "empty", "collapsed"])(
+        "do not certify the %s canvas even when the toolbar and PDF.js agree",
+        async (mode) => {
+            const x = shortPage();
+            const viewport = x.native.container;
+            if (mode === "clipped") {
+                const parent = document.createElement("div");
+                parent.style.overflowY = "auto";
+                parent.getBoundingClientRect = () => new DOMRect(0, 101, 320, 240);
+                viewport.before(parent);
+                parent.append(viewport);
+            }
+            if (mode === "hidden") viewport.style.visibility = "hidden";
+            if (mode === "concealed") x.canvas.parentElement.style.contentVisibility = "hidden";
+            if (mode === "stale") viewport.before(x.canvas.parentElement);
+            if (mode === "empty") x.canvas.height = 0;
+            if (mode === "collapsed") viewport.getBoundingClientRect = () => new DOMRect();
+            x.input.value = "6";
+            x.native.currentPageNumber = 6;
+            const task = x.run();
+            await jest.advanceTimersByTimeAsync(5300);
+            await task;
+            expect(Notice).toHaveBeenCalledTimes(1);
+            expect(x.scroll).not.toHaveBeenCalled();
+        },
+    );
+
+    test("wait for the actual viewport to settle after native navigation", async () => {
+        const x = shortPage();
+        let height = 200;
+        x.native.container.getBoundingClientRect = () => new DOMRect(0, 86, 320, height);
+        const task = x.run();
+        await jest.advanceTimersByTimeAsync(600);
+        expect(x.native.currentPageNumber).toBe(6);
+        x.input.value = "6";
+        await jest.advanceTimersByTimeAsync(850);
+        expect(x.workspace.offref).not.toHaveBeenCalled();
+        height = 530;
+        await jest.advanceTimersByTimeAsync(500);
+        await task;
+        expect(Notice).not.toHaveBeenCalled();
+        expect(x.scroll).not.toHaveBeenCalled();
+    });
+
+    test("a visible page can still be confirmed without a native handle or viewport class", async () => {
+        const x = shortPage();
+        x.native.container.removeAttribute("class");
+        x.view.viewer = undefined;
+        x.input.value = "6";
+        const task = x.run();
+        await jest.advanceTimersByTimeAsync(5300);
+        await task;
+        expect(Notice).not.toHaveBeenCalled();
+        expect(x.scroll).not.toHaveBeenCalled();
+    });
+
+    test.each(["range", "unready"])(
+        "cannot confirm an inconsistent native binding: %s",
+        async (mode) => {
+            const x = shortPage();
+            x.native.currentPageNumber = 6;
+            x.input.value = "6";
+            if (mode === "range") x.native.pagesCount = 5;
+            else x.native.container = null;
+            const task = x.run();
+            await jest.advanceTimersByTimeAsync(5500);
+            await task;
+            expect(Notice).toHaveBeenCalledTimes(1);
+            expect(x.scroll).not.toHaveBeenCalled();
+        },
+    );
+
+    test.each(["correct", "wrong page", "out of range", "unrelated"])(
+        "retains the native cross-check after a viewport class change: %s",
+        async (mode) => {
+            const x = shortPage();
+            x.native.container.removeAttribute("class");
+            x.input.value = "6";
+            x.native.currentPageNumber = mode === "wrong page" ? 7 : 6;
+            if (mode === "out of range") x.native.pagesCount = 5;
+            if (mode === "unrelated") x.native.container = document.createElement("div");
+            const task = x.run();
+            await jest.advanceTimersByTimeAsync(5300);
+            await task;
+            expect(Notice).toHaveBeenCalledTimes(mode === "correct" ? 0 : 1);
+            expect(x.scroll).not.toHaveBeenCalled();
         },
     );
 

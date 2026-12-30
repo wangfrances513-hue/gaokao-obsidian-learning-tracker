@@ -28,15 +28,16 @@ For R2, share only the displayed question and its required clean figures. For R3
 
 ## Ratings and timing
 
-R1 always proceeds to R2. Without a rating, the default path goes from R2 to R3 to R4 to R5. Good or Easy at R2 or R3 moves directly to R5. Again or Hard keeps the default next round. R5 stays at R5 for later checks. The scheduler owns the next due date.
+R1 always proceeds to R2. Without a rating, the default path goes from R2 to R3 to R4 to R5. Good or Easy at R2 or R3 moves directly to R5. Again or Hard keeps the default next round. R5 stays at R5 for later checks. The scheduler owns the next due date. If the target, subject, cycle or schedule changes while you are confirming a result, return to Today and verify the current item.
 
-R4 and R5 require a new real attempt in the relevant cycle. For mixed verification, confirm a real whole-paper time limit and no advance method cue. For isolated verification, confirm the conditions of the dedicated task. Only an explicit R5 isolated speed check accepts elapsed minutes for a single item. Never infer a whole-paper score from it.
+R4 and R5 require a new real attempt in the relevant cycle. Give a specific exercise reference and the actual time of the attempt, including the time zone. Check the calendar date. The attempt must follow the previous round and cannot be in the future. For mixed verification, confirm a real whole-paper time limit and no advance method cue. For isolated verification, confirm the conditions of the dedicated task. Only an explicit R5 isolated speed check accepts elapsed minutes for a single item. Never infer a whole-paper score from it.
 
 ## When something goes wrong
 
 - **A click seems to do nothing.** Check the receipt and recent events before retrying. A saved history entry alone does not advance a round.
 - **The note has changed.** Reopen Today and match the current item, cycle and round. Do not reuse a stale action.
 - **A write was interrupted.** Preserve the latest state. Follow the pending recovery prompt. If the schedule was already saved, finish only the pending record with its original ID. If the recorded and current schedule cannot be reconciled, stop and use a backup copy for diagnosis.
+- **Recovery asks for the original subject.** A saved v2 receipt does not contain the subject. After a restart, check the original activity, note, time and subject before choosing. Cancel if any detail is uncertain. Selecting a different subject leaves the submission pending.
 - **A page appears wrong.** Check the PDF page control against the visible page. Printed numbers and electronic page numbers may differ. A narrow split can show several pages. The source build can retry once in the same PDF tab. Scrolling or changing tabs ends automatic correction. If the location remains unconfirmed, verify the electronic page and exercise boundary manually.
 
 [Installation and recovery](install.md) · [Back to the guide](start.md)

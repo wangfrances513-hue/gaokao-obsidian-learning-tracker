@@ -27,6 +27,10 @@ For a mixed batch, identify the subject of each task before choosing its templat
 
 Keep the source free of embeds and spoilers. Use plain text or supported formulas in the prompt. Avoid links to worked solutions, HTML, fenced code, hidden coaching and guessed diagrams. Put original screenshots and annotations in Original Evidence. Follow the [capture guide](images.md) for figures.
 
+Review the complete task against the original before using it. Include any shared passage, experimental observations, labels and alternatives. Put grading marks, responses and explanations in a separate section. A scientific observation can be part of a question even when the same sentence would reveal a result after a question. Check the role of each passage yourself. Wording alone cannot establish who wrote it or whether it is safe.
+
+The R2 paper surface cannot play a recording. Use a verified excerpt in a [separate listening exercise](development.md#checking-a-reviewed-selection) when playback is essential. A printed dialogue can still be used as text.
+
 Write one cue per line beginning with `- `. Use short keywords without a result or explanation. A learner should still have to retrieve the reasoning. Leave unknown sections empty. A sample heading or placeholder is insufficient preparation for review.
 
 The source build checks for common answer labels, coaching, unsupported embeds and missing diagrams. Keep every restriction in the question. For example, “find only the positive root” changes the task. A final reminder may be omitted only when the reader recognizes it as nonessential. An ambiguous instruction pauses the attempt.

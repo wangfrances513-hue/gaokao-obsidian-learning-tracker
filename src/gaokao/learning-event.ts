@@ -75,6 +75,7 @@ function isOneOf<T extends string>(value: unknown, allowed: readonly T[]): value
 
 export function validateLearningEventInput(
     input: LearningEventInput,
+    origin: "new" | "stored" = "new",
 ): LearningEventValidationIssue[] {
     const issues: LearningEventValidationIssue[] = [];
     if (!isValidGaokaoId(input.entity_id)) {
@@ -115,7 +116,8 @@ export function validateLearningEventInput(
             issues.push({ code: "invalid_schedule_after", message: "流程事件必须包含有效排期收据。" });
         }
     }
-    if (input.evidence !== undefined && !isRoundEvidence(input.evidence)) {
+    const acceptsEvidence = origin === "stored" ? isStoredRoundEvidence : isRoundEvidence;
+    if (input.evidence !== undefined && !acceptsEvidence(input.evidence)) {
         issues.push({ code: "invalid_evidence", message: "现实证据的位置、发生时间或模式无效。" });
     }
     return issues;
@@ -131,7 +133,8 @@ export function isRoundScheduleReceipt(value: unknown): value is RoundScheduleRe
         typeof item.ease === "number" && Number.isFinite(item.ease) && item.ease > 0;
 }
 
-export function isRoundEvidence(value: unknown): value is RoundEvidence {
+/** Historical v2 shape only. Parsing a stored receipt is not approval for a new action. */
+export function isStoredRoundEvidence(value: unknown): value is RoundEvidence {
     if (!value || typeof value !== "object") return false;
     const item = value as RoundEvidence;
     return typeof item.ref === "string" && item.ref.trim().length > 0 &&
@@ -139,6 +142,21 @@ export function isRoundEvidence(value: unknown): value is RoundEvidence {
         /(?:Z|[+-]\d{2}:\d{2})$/.test(item.performed_at) &&
         Number.isFinite(Date.parse(item.performed_at)) &&
         (item.mode === undefined || item.mode === "mixed" || item.mode === "isolated");
+}
+
+export function isRoundEvidence(value: unknown): value is RoundEvidence {
+    if (!isStoredRoundEvidence(value)) return false;
+    // Inspect a copy only. Format controls, combining marks and blank braille are not a location.
+    if (!value.ref.replace(/[\p{Default_Ignorable_Code_Point}\p{C}\p{M}\s\u2800]/gu, "")) return false;
+    return isRoundTime(value.performed_at);
+}
+
+/** Validate the local date before applying its offset. Date.parse alone rolls Feb 30 forward. */
+export function isRoundTime(value: string): boolean {
+    const local = /^(\d{4}-\d{2}-\d{2})[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+    if (!local || !Number.isFinite(Date.parse(value))) return false;
+    const midnight = new Date(local[1] + "T00:00:00Z");
+    return Number.isFinite(midnight.getTime()) && midnight.toISOString().slice(0, 10) === local[1];
 }
 
 export function createLearningEvent(
@@ -195,9 +213,18 @@ export function createLearningEvent(
     };
 }
 
+/** Keep mutable review views separate from the authoritative nested receipts. */
+export function copyLearningEvent(event: LearningEvent): LearningEvent {
+    return {
+        ...event,
+        ...(event.schedule_after && { schedule_after: { ...event.schedule_after } }),
+        ...(event.evidence && { evidence: { ...event.evidence } }),
+    };
+}
+
 export function getLearningEventHistory(
     events: readonly LearningEvent[],
     entityId: string,
 ): LearningEvent[] {
-    return events.filter((event) => event.entity_id === entityId).map((event) => ({ ...event }));
+    return events.filter((event) => event.entity_id === entityId).map(copyLearningEvent);
 }

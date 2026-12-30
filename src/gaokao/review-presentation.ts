@@ -1,5 +1,6 @@
 import { App, loadMathJax, MarkdownView, TFile, WorkspaceLeaf } from "obsidian";
 
+import { requiresPlayback } from "src/gaokao/listening";
 import { compact, diagram, discloses, unsafePractice } from "src/gaokao/practice-material";
 import { questionImages } from "src/gaokao/practice-surface";
 import { ReviewRound } from "src/gaokao/review-flow";
@@ -99,6 +100,10 @@ export function planRoundPresentation(
     if (/!\[|<|>/.test(source.content)) return fail("Source 含嵌入或不明确标记，不能默认展开。");
     const shown = sections.find((section) => section.name === (round === "R2" ? "Prompt" : "Cues"));
     if (!shown?.content.trim()) return fail(`${round === "R2" ? "无答案 Prompt" : "Cues"} 缺失。`);
+    // Neither the paper surface nor the folded note can play a reviewed excerpt.
+    // Check only the task selected for this round, never a hidden section.
+    if (round === "R2" && requiresPlayback(shown.content))
+        return fail("题目依赖听力材料，请先核对对应音轨和区间。");
     if (textOnly) {
         // Only the dedicated plain-text reader can omit a single terminal coaching note.
         const rows = shown.content.trim().split(/\r?\n/);
@@ -163,7 +168,7 @@ export function planRoundPresentation(
         return fail("Prompt 含不能确认安全的动态或代码区块。");
     const openLines = textOnly
         ? [shown.line]
-        : hasLink.test(source.content)
+        : hasLink.test(source.content) || discloses(source.content)
           ? [rootLine, shown.line]
           : [rootLine, source.line, shown.line];
     return { ok: true, plan: { rootLine, sections, openLines } };
@@ -192,6 +197,7 @@ interface PresentationSession {
     cycleRef: string;
     round: ReviewRound;
     file: TFile;
+    path: string;
     text: string;
     action: HTMLElement;
     practice?: PracticeHost;
@@ -212,6 +218,7 @@ export class RoundPresentation {
         round: "R2" | "R3",
         onAttempt: () => Promise<void>,
     ): Promise<void> {
+        const pathAtOpen = file.path;
         const material = practiceText(text, file.basename, round);
         if (!material) throw new Error("请先核对必要题图或本轮材料。未打开含解答的原页。");
         // Only the selected Prompt may supply verified images. Do not borrow another subject's diagram.
@@ -235,7 +242,14 @@ export class RoundPresentation {
         }
         const images = await questionImages(this.app, material);
         if (material.includes("$")) await loadMathJax();
-        if (!host.current() || this.app.workspace.activeLeaf !== host.leaf)
+        // Decoding and math loading can outlive both the initiating read and a
+        // rename. A TFile is mutable, so object identity alone is insufficient.
+        if (
+            (await this.app.vault.read(file)) !== text ||
+            file.path !== pathAtOpen ||
+            !host.current() ||
+            this.app.workspace.activeLeaf !== host.leaf
+        )
             throw new Error("当前页面已变化。");
         this.sessions.get(host.leaf)?.action.remove();
         const action = host.show(material, onAttempt, images);
@@ -244,6 +258,7 @@ export class RoundPresentation {
             cycleRef,
             round,
             file,
+            path: pathAtOpen,
             text,
             action,
             practice: host,
@@ -270,6 +285,7 @@ export class RoundPresentation {
             previous.cycleRef === cycleRef &&
             previous.round === round &&
             previous.text === text &&
+            previous.path === file.path &&
             leaf.view instanceof MarkdownView &&
             leaf.view.file === file
         )
@@ -309,7 +325,15 @@ export class RoundPresentation {
             button.addEventListener("click", () => {
                 void onComplete();
             });
-            this.sessions.set(leaf, { entityId, cycleRef, round, file, text, action });
+            this.sessions.set(leaf, {
+                entityId,
+                cycleRef,
+                round,
+                file,
+                path: file.path,
+                text,
+                action,
+            });
             ready = true;
         } finally {
             if (!ready) await leaf.setViewState({ type: "empty" });
@@ -336,6 +360,7 @@ export class RoundPresentation {
             session.cycleRef !== cycleRef ||
             session.round !== round ||
             (await this.app.vault.read(session.file)) !== session.text ||
+            session.file.path !== session.path ||
             this.app.workspace.activeLeaf !== leaf ||
             this.sessions.get(leaf) !== session ||
             (session.practice
