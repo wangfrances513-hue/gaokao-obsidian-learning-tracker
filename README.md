@@ -2,6 +2,8 @@
 
 # GAOKAO Learning Tracker
 
+Part of the [Recall Trail](https://wangfrances513-hue.github.io/recall-trail-overview/) family, this standalone Obsidian plugin is designed for students preparing for China’s national college entrance exam (Gaokao).
+
 Turn a worked example into a question you can try again. Keep the original page, attempt the problem without seeing the solution, and check whether you can use the same idea on another task.
 
 [**Download v0.1.0-rc.1-gaokao.3**](https://github.com/wangfrances513-hue/gaokao-obsidian-learning-tracker/releases/tag/v0.1.0-rc.1-gaokao.3) · [Get started](docs/product/start.md) · [Explore 12 examples](docs/product/examples/README.md) · [Release notes](docs/releases/0.1.0-rc.1-gaokao.3.md) · [MIT license](LICENSE)
