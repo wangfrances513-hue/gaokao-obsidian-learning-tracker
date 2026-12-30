@@ -120,6 +120,9 @@ export class GaokaoManager {
     private eventWriteQueue: Promise<void> = Promise.resolve();
     // Subject is absent from the v2 receipt. Never infer it from a path, ID or fresh metadata.
     private confirmedPending?: { pending: PendingRoundCommit; subject: string; body?: string };
+    // A JSON copy loses object identity. It can stand for a previous inspection
+    // only while all inspections of this pending event agree on one body.
+    private inspected?: { eventId: string; body: string | null };
 
     constructor(dependencies: GaokaoManagerDependencies) {
         this.dependencies = dependencies;
@@ -325,7 +328,18 @@ export class GaokaoManager {
 
     async inspectRoundRecovery(io: RoundCommitIO): Promise<RoundRecoveryInspection> {
         try {
-            return await this.dependencies.transact(async (transaction) => await this.inspectPending(transaction.data, io));
+            return await this.dependencies.transact(async (transaction) => {
+                const result = await this.inspectPending(transaction.data, io);
+                if (result.verify && result.pending) {
+                    const body = reviewedBodies.get(result.pending);
+                    const eventId = result.pending.event.event_id;
+                    if (body !== undefined) {
+                        const conflict = this.inspected?.eventId === eventId && this.inspected.body !== body;
+                        this.inspected = { eventId, body: conflict ? null : body };
+                    }
+                }
+                return result;
+            });
         } catch (error: unknown) {
             return { position: "changed", issue: errorMessage(error) };
         }
@@ -346,8 +360,10 @@ export class GaokaoManager {
                 let action: RecoveryAction;
                 if (observed.verify) {
                     const body = reviewedBodies.get(pending);
+                    const snapshot = typeof choice === "string" ? undefined : reviewedBodies.get(choice.reviewed);
+                    const reviewed = snapshot ?? (this.inspected?.eventId === eventId ? this.inspected.body : undefined);
                     if (typeof choice === "string" || choice.action !== observed.verify.action ||
-                        (reviewedBodies.has(choice.reviewed) && reviewedBodies.get(choice.reviewed) !== body) ||
+                        (reviewed !== undefined && reviewed !== body) ||
                         choice.originalSubject !== observed.subject || !sameRoundData(choice.reviewed, pending)) {
                         return { status: "pending", issue: "原活动、学科或恢复目标未核实，保留待核记录。" };
                     }
@@ -467,6 +483,7 @@ export class GaokaoManager {
         }
         catch (error: unknown) { return { status: "pending", issue: `排期已更新，记录保存未确认：${errorMessage(error)}` }; }
         this.confirmedPending = undefined;
+        this.inspected = undefined;
         return { status: "committed", event: pending.event };
     }
 

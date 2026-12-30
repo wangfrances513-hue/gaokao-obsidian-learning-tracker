@@ -740,3 +740,26 @@ test("two recovery dialogs keep separate snapshots and the original v2 inspectio
     expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
     expect(JSON.stringify(h.disk)).not.toContain("Question 1");
 });
+
+test.each(["unchanged", "edited", "two versions"])("a copied v2 receipt after inspection: %s", async state => {
+    const h = await setup(1, "interrupt");
+    await h.data.completeRound(h.input);
+    await h.reload();
+    const { pending } = await h.data.inspectRoundRecovery();
+    const eventId = pending.event.event_id;
+    const choice = { action: "continue", originalSubject: "数学", reviewed: clone(pending) } as const;
+    if (state !== "unchanged") {
+        h.plugin.app.vault.read = () => Promise.resolve(source.replace("Question 1", "Question 2"));
+        if (state === "two versions") {
+            await h.data.inspectRoundRecovery();
+            h.plugin.app.vault.read = () => Promise.resolve(source);
+        }
+        expect((await h.data.recoverRound(eventId, choice)).status).toBe("pending");
+        expect(h.trace).toEqual(["pending"]);
+        h.plugin.app.vault.read = () => Promise.resolve(source);
+    }
+    // A fresh confirmation from an actual inspection is still available.
+    const reviewed = state === "unchanged" ? choice.reviewed : (await h.data.inspectRoundRecovery()).pending;
+    expect((await h.data.recoverRound(eventId, { ...choice, reviewed })).status).toBe("committed");
+    expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+});
