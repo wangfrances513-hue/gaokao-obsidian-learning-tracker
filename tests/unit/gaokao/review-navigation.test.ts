@@ -719,3 +719,24 @@ describe.each([1, 2, 3])("R%s material continuity", (round) => {
         expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
     });
 });
+
+test("two recovery dialogs keep separate snapshots and the original v2 inspection shape", async () => {
+    const h = await setup(1, "interrupt");
+    await h.data.completeRound(h.input);
+    await h.reload();
+    const first = await h.data.inspectRoundRecovery();
+    expect(first.verify).toEqual({ action: "continue", round: "R1" });
+    h.plugin.app.vault.read = () => Promise.resolve(source.replace("Question 1", "Question 2"));
+    const other = await h.data.inspectRoundRecovery();
+    expect(other.verify).toEqual(first.verify);
+    expect(other.pending).toEqual(first.pending);
+    const eventId = first.pending.event.event_id;
+    const choice = { action: "continue", originalSubject: "数学", reviewed: first.pending } as const;
+    expect((await h.data.recoverRound(eventId, choice)).status).toBe("pending");
+    h.plugin.app.vault.read = () => Promise.resolve(source);
+    expect((await h.data.recoverRound(eventId, { ...choice, reviewed: other.pending })).status).toBe("pending");
+    expect(h.trace).toEqual(["pending"]);
+    expect((await h.data.recoverRound(eventId, choice)).status).toBe("committed");
+    expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+    expect(JSON.stringify(h.disk)).not.toContain("Question 1");
+});

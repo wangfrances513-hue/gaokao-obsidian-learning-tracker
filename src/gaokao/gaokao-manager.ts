@@ -73,12 +73,19 @@ export type RoundRecoveryChoice = RecoveryAction | {
     action: RecoveryAction;
     reviewed: PendingRoundCommit;
     originalSubject: string;
-    inspection?: number;
 };
+
+// Bind each reviewed receipt to its own in-memory note snapshot. Neither
+// the recovery dialog nor v2 storage receives a copy of the Markdown.
+const reviewedBodies = new WeakMap<PendingRoundCommit, string>();
 
 /** A recovery decision covers one particular JSON receipt, even while queued. */
 export function copyRecoveryChoice(choice: RoundRecoveryChoice): RoundRecoveryChoice {
-    return typeof choice === "string" ? choice : JSON.parse(JSON.stringify(choice)) as RoundRecoveryChoice;
+    if (typeof choice === "string") return choice;
+    const copy = JSON.parse(JSON.stringify(choice)) as typeof choice;
+    const body = reviewedBodies.get(choice.reviewed);
+    if (body !== undefined) reviewedBodies.set(copy.reviewed, body);
+    return copy;
 }
 
 export interface RoundRecoveryInspection {
@@ -86,7 +93,7 @@ export interface RoundRecoveryInspection {
     issue: string;
     pending?: PendingRoundCommit;
     subject?: string;
-    verify?: { action: RecoveryAction; round: ReviewRound; inspection: number };
+    verify?: { action: RecoveryAction; round: ReviewRound };
 }
 
 export type RecordLearningEventResult =
@@ -113,10 +120,6 @@ export class GaokaoManager {
     private eventWriteQueue: Promise<void> = Promise.resolve();
     // Subject is absent from the v2 receipt. Never infer it from a path, ID or fresh metadata.
     private confirmedPending?: { pending: PendingRoundCommit; subject: string; body?: string };
-
-    // Only an opaque revision crosses the dialog boundary. No Markdown
-    // is added to the user's persisted v2 history or recovery receipt.
-    private preview?: { revision: number; body?: string };
 
     constructor(dependencies: GaokaoManagerDependencies) {
         this.dependencies = dependencies;
@@ -322,7 +325,7 @@ export class GaokaoManager {
 
     async inspectRoundRecovery(io: RoundCommitIO): Promise<RoundRecoveryInspection> {
         try {
-            return await this.dependencies.transact(async (transaction) => await this.inspectPending(transaction.data, io, true));
+            return await this.dependencies.transact(async (transaction) => await this.inspectPending(transaction.data, io));
         } catch (error: unknown) {
             return { position: "changed", issue: errorMessage(error) };
         }
@@ -342,15 +345,16 @@ export class GaokaoManager {
                 subject = observed.subject;
                 let action: RecoveryAction;
                 if (observed.verify) {
+                    const body = reviewedBodies.get(pending);
                     if (typeof choice === "string" || choice.action !== observed.verify.action ||
-                        (choice.inspection !== undefined && choice.inspection !== observed.verify.inspection) ||
+                        (reviewedBodies.has(choice.reviewed) && reviewedBodies.get(choice.reviewed) !== body) ||
                         choice.originalSubject !== observed.subject || !sameRoundData(choice.reviewed, pending)) {
                         return { status: "pending", issue: "原活动、学科或恢复目标未核实，保留待核记录。" };
                     }
                     action = choice.action;
                     // Older receipts carry no text. Bind this explicit recovery
                     // to its own checked note, without reconstructing the old one.
-                    this.confirmedPending = { pending, subject: choice.originalSubject, body: this.preview?.body };
+                    this.confirmedPending = { pending, subject: choice.originalSubject, body };
                 } else {
                     const allowed = observed.position === "before" ? "continue"
                         : observed.position === "after" || observed.position === "committed" ? "record" : null;
@@ -389,7 +393,7 @@ export class GaokaoManager {
         await io.writeSchedule(pending, subject, target.body);
     }
 
-    private async inspectPending(data: GaokaoPluginData, io: RoundCommitIO, openReview = false): Promise<RoundRecoveryInspection> {
+    private async inspectPending(data: GaokaoPluginData, io: RoundCommitIO): Promise<RoundRecoveryInspection> {
         const pending = data.pendingRoundCommit;
         if (!pending) return { position: "none", issue: "没有待恢复提交。" };
         if (data.version !== 2 || !isPendingRoundCommit(pending)) return { position: "changed", issue: "pending 结构或版本无法识别。" };
@@ -422,13 +426,11 @@ export class GaokaoManager {
         const state = recoveryPosition(pending, actual.schedule);
         const position = existing ? (state === "after" || state === "ambiguous" ? "committed" : "changed") : state;
         if (!known && actual.subject !== undefined && position !== "ambiguous" && position !== "changed") {
-            if (openReview || !this.preview) {
-                this.preview = { revision: (this.preview?.revision ?? 0) + 1, body: actual.body };
-            } else if (this.preview.body !== actual.body) {
-                return { position: "changed", issue: "核对期间正文已改变，请重新检查待核记录。", pending };
-            }
-            return { position: "changed", issue: "原记录未保存学科，恢复前请重新核对原活动和目标。", pending,
-                subject: actual.subject, verify: { round: prior.state.round, inspection: this.preview.revision,
+            // A store may reuse its receipt object across simultaneous inspections.
+            const reviewed = { ...pending };
+            if (actual.body !== undefined) reviewedBodies.set(reviewed, actual.body);
+            return { position: "changed", issue: "原记录未保存学科，恢复前请重新核对原活动和目标。", pending: reviewed,
+                subject: actual.subject, verify: { round: prior.state.round,
                     action: position === "before" ? "continue" : "record" } };
         }
         const messages = {
@@ -465,7 +467,6 @@ export class GaokaoManager {
         }
         catch (error: unknown) { return { status: "pending", issue: `排期已更新，记录保存未确认：${errorMessage(error)}` }; }
         this.confirmedPending = undefined;
-        this.preview = undefined;
         return { status: "committed", event: pending.event };
     }
 
