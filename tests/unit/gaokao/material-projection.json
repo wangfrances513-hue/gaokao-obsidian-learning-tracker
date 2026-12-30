@@ -289,5 +289,9 @@
     ["R2", "The solution is alkaline. The pressure remains fixed. Select the indicator.", true],
     ["R2", "The solution is eight. Solve the equation x + 4 = 12.", false],
     ["R2", "The solution is obtained by adding two to both sides. Find the value of x.", false],
-    ["R2", "The solution is one. Which value satisfies the equation?", false]
+    ["R2", "The solution is one. Which value satisfies the equation?", false],
+    ["R2", "The solution is fourteen. What is the pH?", false],
+    ["R2", "The solution is forty-two. What happens after cooling?", false],
+    ["R2", "The solution is minus eight at room temperature. What changes when heated?", false],
+    ["R2", "The solution is four. What is the pH?", false]
 ]

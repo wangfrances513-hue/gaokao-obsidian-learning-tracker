@@ -256,6 +256,12 @@ function inSetup(prefix: string, hasTask: boolean): boolean {
     });
 }
 
+// A result can be written out in words. Read the initial cardinal before
+// considering a unit, a condition, or material in a subsequent sentence.
+// Compound numbers use the same leading token, including hyphenated tens.
+const cardinal =
+    /^(?:(?:plus|minus|negative|positive)\s+)?(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty)\b/i;
+
 function solutionRole(phrase: string, offset: number, source: string, options: boolean): string {
     const before = source.slice(0, offset);
     // The first statement attached directly to an option is still under
@@ -271,7 +277,8 @@ function solutionRole(phrase: string, offset: number, source: string, options: b
     // Classify by the position of the statement and the shape of its
     // complement. A bare numeric result, choice, equation or method isn't
     // an observation even when another question follows it.
-    if (!/^[a-z]{2,}\b/i.test(clause) || /[=<>]/.test(clause)) return phrase;
+    if (!/^[a-z]{2,}\b/i.test(clause) || cardinal.test(clause) || /[=<>]/.test(clause))
+        return phrase;
     const followUp = rest[next.length] === "?" && /\s/.test(next);
     if (!alternative && !inSetup(before, followUp)) return phrase;
 
@@ -305,9 +312,10 @@ function solutionRole(phrase: string, offset: number, source: string, options: b
     // context, rather than treating any word before a question as a given.
     const context =
         /\b(?:heat(?:ing)?|cool(?:ing)?|evaporation|filtration|dilution|stirring|precipitate|reagent|colou?r)\b/i;
-    if (process.test(clause) || process.test(next) || physical.test(next) || context.test(next))
-        return "substance";
-    if (alternative && !/\s/.test(clause)) return "substance";
+    const colour =
+        /^(?:(?:pale|dark|light|deep)\s+)?(?:red|orange|yellow|green|blue|indigo|violet|purple|pink|black|white|brown|clear|cloudy|opaque|transparent|translucent)$/i;
+    if (process.test(clause) || process.test(next) || context.test(next)) return "substance";
+    if (colour.test(clause) && (alternative || physical.test(next))) return "substance";
     return phrase;
 }
 

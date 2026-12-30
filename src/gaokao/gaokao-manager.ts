@@ -47,6 +47,8 @@ export function copyRoundInput(input: RoundCompletionInput): RoundCompletionInpu
 }
 
 export interface RoundTarget {
+    /** Transaction-local comparison only. Never include this in a saved receipt. */
+    body?: string;
     entityId: string;
     path: string;
     subject?: string;
@@ -58,7 +60,7 @@ export interface RoundCommitIO {
     checkAction: (target: RoundTarget, input: RoundCompletionInput) => Promise<void>;
     prepareSchedule: (target: RoundTarget, response: ReviewResponse) => RoundScheduleReceipt;
     readSelected?: (entityId: string, path: string, subject: string) => Promise<RoundTarget>;
-    writeSchedule: (pending: PendingRoundCommit, subject?: string) => Promise<void>;
+    writeSchedule: (pending: PendingRoundCommit, subject?: string, body?: string) => Promise<void>;
     refresh: (event: LearningEvent, subject?: string) => Promise<void>;
 }
 
@@ -71,6 +73,7 @@ export type RoundRecoveryChoice = RecoveryAction | {
     action: RecoveryAction;
     reviewed: PendingRoundCommit;
     originalSubject: string;
+    inspection?: number;
 };
 
 /** A recovery decision covers one particular JSON receipt, even while queued. */
@@ -83,7 +86,7 @@ export interface RoundRecoveryInspection {
     issue: string;
     pending?: PendingRoundCommit;
     subject?: string;
-    verify?: { action: RecoveryAction; round: ReviewRound };
+    verify?: { action: RecoveryAction; round: ReviewRound; inspection: number };
 }
 
 export type RecordLearningEventResult =
@@ -109,7 +112,11 @@ export class GaokaoManager {
     private readonly dependencies: GaokaoManagerDependencies;
     private eventWriteQueue: Promise<void> = Promise.resolve();
     // Subject is absent from the v2 receipt. Never infer it from a path, ID or fresh metadata.
-    private confirmedPending?: { pending: PendingRoundCommit; subject: string };
+    private confirmedPending?: { pending: PendingRoundCommit; subject: string; body?: string };
+
+    // Only an opaque revision crosses the dialog boundary. No Markdown
+    // is added to the user's persisted v2 history or recovery receipt.
+    private preview?: { revision: number; body?: string };
 
     constructor(dependencies: GaokaoManagerDependencies) {
         this.dependencies = dependencies;
@@ -287,12 +294,12 @@ export class GaokaoManager {
                 try {
                     await transaction.save({ ...data, version: 2, pendingRoundCommit: pending }, {
                         path: pending.event.source_path,
-                        verify: () => this.checkSelected(io, pending, checked.subject, pending.schedule_before),
+                        verify: () => this.checkSelected(io, pending, checked.subject, pending.schedule_before, checked.body),
                     });
                 } catch (error: unknown) {
                     return { status: "pending", issue: `准备保存未确认，未开始排期写入：${errorMessage(error)}` };
                 }
-                this.confirmedPending = checked.subject === undefined ? undefined : { pending, subject: checked.subject };
+                this.confirmedPending = checked.subject === undefined ? undefined : { pending, subject: checked.subject, body: checked.body };
                 try {
                     await this.writePendingSchedule(pending, checked.subject, io);
                 } catch (error: unknown) {
@@ -315,7 +322,7 @@ export class GaokaoManager {
 
     async inspectRoundRecovery(io: RoundCommitIO): Promise<RoundRecoveryInspection> {
         try {
-            return await this.dependencies.transact(async (transaction) => await this.inspectPending(transaction.data, io));
+            return await this.dependencies.transact(async (transaction) => await this.inspectPending(transaction.data, io, true));
         } catch (error: unknown) {
             return { position: "changed", issue: errorMessage(error) };
         }
@@ -336,11 +343,14 @@ export class GaokaoManager {
                 let action: RecoveryAction;
                 if (observed.verify) {
                     if (typeof choice === "string" || choice.action !== observed.verify.action ||
+                        (choice.inspection !== undefined && choice.inspection !== observed.verify.inspection) ||
                         choice.originalSubject !== observed.subject || !sameRoundData(choice.reviewed, pending)) {
                         return { status: "pending", issue: "原活动、学科或恢复目标未核实，保留待核记录。" };
                     }
                     action = choice.action;
-                    this.confirmedPending = { pending, subject: choice.originalSubject };
+                    // Older receipts carry no text. Bind this explicit recovery
+                    // to its own checked note, without reconstructing the old one.
+                    this.confirmedPending = { pending, subject: choice.originalSubject, body: this.preview?.body };
                 } else {
                     const allowed = observed.position === "before" ? "continue"
                         : observed.position === "after" || observed.position === "committed" ? "record" : null;
@@ -362,23 +372,24 @@ export class GaokaoManager {
     // The store awaits its own disk comparison. Recheck the selected note
     // after that read and before either persistence step, including recovery.
     private async checkSelected(io: RoundCommitIO, pending: PendingRoundCommit, subject: string | undefined,
-        schedule: RoundScheduleReceipt | null): Promise<void> {
+        schedule: RoundScheduleReceipt | null, body: string | undefined): Promise<void> {
         const { entity_id: entityId, source_path: path } = pending.event;
         const target = io.readSelected ? await io.readSelected(entityId, path, subject) : await io.readTarget(entityId);
         if (target.entityId !== entityId || target.path !== path || target.subject !== subject ||
-            !sameRoundData(target.schedule, schedule)) throw new Error("保存前身份或排期已变化。");
+            target.body !== body || !sameRoundData(target.schedule, schedule)) throw new Error("保存前身份、题面或排期已变化。");
     }
 
     private async writePendingSchedule(pending: PendingRoundCommit, subject: string | undefined, io: RoundCommitIO): Promise<void> {
         const target = await io.readTarget(pending.event.entity_id);
         if (target.entityId !== pending.event.entity_id || target.path !== pending.event.source_path ||
-            target.subject !== subject || !sameRoundData(target.schedule, pending.schedule_before)) {
+            target.subject !== subject || target.body !== this.confirmedPending?.body ||
+            !sameRoundData(target.schedule, pending.schedule_before)) {
             throw new Error("排期写入前目标、学科或原排期已改变。");
         }
-        await io.writeSchedule(pending, subject);
+        await io.writeSchedule(pending, subject, target.body);
     }
 
-    private async inspectPending(data: GaokaoPluginData, io: RoundCommitIO): Promise<RoundRecoveryInspection> {
+    private async inspectPending(data: GaokaoPluginData, io: RoundCommitIO, openReview = false): Promise<RoundRecoveryInspection> {
         const pending = data.pendingRoundCommit;
         if (!pending) return { position: "none", issue: "没有待恢复提交。" };
         if (data.version !== 2 || !isPendingRoundCommit(pending)) return { position: "changed", issue: "pending 结构或版本无法识别。" };
@@ -405,14 +416,20 @@ export class GaokaoManager {
         const actual = await io.readTarget(pending.event.entity_id);
         const known = this.confirmedPending;
         if (actual.entityId !== pending.event.entity_id || actual.path !== pending.event.source_path ||
-            (known && (!sameRoundData(known.pending, pending) || actual.subject !== known.subject))) {
+            (known && (!sameRoundData(known.pending, pending) || actual.subject !== known.subject || actual.body !== known.body))) {
             return { position: "changed", issue: "目标身份、学科或待核记录有变化，停止恢复。", pending };
         }
         const state = recoveryPosition(pending, actual.schedule);
         const position = existing ? (state === "after" || state === "ambiguous" ? "committed" : "changed") : state;
         if (!known && actual.subject !== undefined && position !== "ambiguous" && position !== "changed") {
+            if (openReview || !this.preview) {
+                this.preview = { revision: (this.preview?.revision ?? 0) + 1, body: actual.body };
+            } else if (this.preview.body !== actual.body) {
+                return { position: "changed", issue: "核对期间正文已改变，请重新检查待核记录。", pending };
+            }
             return { position: "changed", issue: "原记录未保存学科，恢复前请重新核对原活动和目标。", pending,
-                subject: actual.subject, verify: { round: prior.state.round, action: position === "before" ? "continue" : "record" } };
+                subject: actual.subject, verify: { round: prior.state.round, inspection: this.preview.revision,
+                    action: position === "before" ? "continue" : "record" } };
         }
         const messages = {
             committed: "固定事件已存在，仅可核对并清除对应 pending。",
@@ -428,7 +445,8 @@ export class GaokaoManager {
         subject?: string): Promise<RoundCommitResult> {
         const actual = await io.readTarget(pending.event.entity_id);
         if (actual.entityId !== pending.event.entity_id || actual.path !== pending.event.source_path ||
-            actual.subject !== subject || !sameRoundData(actual.schedule, pending.event.schedule_after)) {
+            actual.subject !== subject || actual.body !== this.confirmedPending?.body ||
+            !sameRoundData(actual.schedule, pending.event.schedule_after)) {
             return { status: "pending", issue: "事件提交前排期或身份发生变化。" };
         }
         const data = transaction.data;
@@ -442,11 +460,12 @@ export class GaokaoManager {
         try {
             await transaction.save(next, {
                 path: pending.event.source_path,
-                verify: () => this.checkSelected(io, pending, subject, pending.event.schedule_after),
+                verify: () => this.checkSelected(io, pending, subject, pending.event.schedule_after, this.confirmedPending?.body),
             });
         }
         catch (error: unknown) { return { status: "pending", issue: `排期已更新，记录保存未确认：${errorMessage(error)}` }; }
         this.confirmedPending = undefined;
+        this.preview = undefined;
         return { status: "committed", event: pending.event };
     }
 

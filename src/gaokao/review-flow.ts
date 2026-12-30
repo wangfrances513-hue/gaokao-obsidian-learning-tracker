@@ -7,6 +7,12 @@ import {
 } from "src/gaokao/learning-event";
 import { ReviewResponse } from "src/scheduling/algorithms/base/repetition-item";
 
+// Frontmatter is rewritten by the scheduler. The reviewed Markdown must
+// remain identical, including every source, prompt and cue.
+export function reviewBody(text: string): string {
+    return text.replace(/^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)\r?\n/, "");
+}
+
 export type ReviewRound = "R1" | "R2" | "R3" | "R4" | "R5";
 export const ROUND_EVENT_TYPE: Readonly<Record<ReviewRound, LearningEventType>> = {
     R1: "study", R2: "review", R3: "review", R4: "practice", R5: "verification",

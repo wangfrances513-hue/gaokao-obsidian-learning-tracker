@@ -649,7 +649,7 @@ export class GaokaoWorkflowManager {
                 new Notice("原活动学科与当前目标不符，保留待核记录。请先核对原题位和学科。", 10000);
                 return;
             }
-            choice = { originalSubject, reviewed: pending, action: verify.action };
+            choice = { originalSubject, reviewed: pending, action: verify.action, inspection: verify.inspection };
         } else {
             const choices: [string, string][] = position === "before" ? [["continue", "继续原候选（不重新评分）"]]
                 : position === "after" || position === "committed" ? [["record", "仅完成固定 ID 的记录核对"]] : [];

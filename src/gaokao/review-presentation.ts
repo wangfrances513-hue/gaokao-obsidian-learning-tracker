@@ -3,7 +3,7 @@ import { App, loadMathJax, MarkdownView, TFile, WorkspaceLeaf } from "obsidian";
 import { requiresPlayback } from "src/gaokao/listening";
 import { compact, diagram, discloses, unsafePractice } from "src/gaokao/practice-material";
 import { questionImages } from "src/gaokao/practice-surface";
-import { ReviewRound } from "src/gaokao/review-flow";
+import { reviewBody, ReviewRound } from "src/gaokao/review-flow";
 
 export const ROUND_SECTIONS = [
     "Source",
@@ -33,7 +33,7 @@ export type PresentationPlanResult =
     | { ok: false; issue: string };
 
 export function inspectR1Text(text: string) {
-    const body = text.replace(/^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)\r?\n/, "");
+    const body = reviewBody(text);
     const section = (name: string) =>
         new RegExp(`^## (?:${name})\\s*\\r?\\n([\\s\\S]*?)(?=^## |$(?![\\s\\S]))`, "m")
             .exec(body)?.[1]

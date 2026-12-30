@@ -670,3 +670,52 @@ test("a note changing during the final history comparison cannot receive a pendi
     expect(h.trace).toEqual([]);
     expect(h.disk).toEqual({ version: 2, learningEvents: [] });
 });
+
+describe.each([1, 2, 3])("R%s material continuity", (round) => {
+    test.each(["preflight", "pending", "schedule"])("changed during %s keeps history intact", async (stage) => {
+        const h = await setup(round, "");
+        const load = h.plugin.loadData;
+        let reads = 0;
+        h.plugin.loadData = () => {
+            if (stage === "preflight" && ++reads === 2) {
+                h.plugin.app.vault.read = () => Promise.resolve(source.replace("Question 1", "Question 2"));
+            }
+            return load();
+        };
+        if (stage !== "preflight") {
+            h.plugin.app.vault.read = () => Promise.resolve(h.trace.some(x => x.startsWith(stage))
+                ? source.replace("Paper A", "Paper B") : source);
+        }
+        expect((await h.data.completeRound(h.input)).status).toBe("pending");
+        expect(h.disk.learningEvents).toEqual(h.history);
+        expect(h.trace).toEqual(stage === "preflight" ? [] : stage === "pending"
+            ? ["pending"] : ["pending", "schedule-数学"]);
+        expect(Boolean(h.disk.pendingRoundCommit)).toBe(stage !== "preflight");
+        expect(JSON.stringify(h.disk)).not.toContain("Question 1");
+        if (stage !== "preflight") {
+            expect((await h.data.inspectRoundRecovery()).position).toBe("changed");
+            h.plugin.app.vault.read = () => Promise.resolve(source);
+            const action = stage === "pending" ? "continue" : "record";
+            expect((await h.data.recoverRound(h.disk.pendingRoundCommit.event.event_id, action)).status).toBe("committed");
+            expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+        }
+    });
+
+    test("after restart the original subject cannot approve a changed question", async () => {
+        const h = await setup(round, "interrupt");
+        await h.data.completeRound(h.input);
+        await h.reload();
+        jest.spyOn(GaokaoRoundChoiceModal, "choose").mockImplementationOnce(() => {
+            h.plugin.app.vault.read = () => Promise.resolve(source.replace("Question 1", "Question 2"));
+            return Promise.resolve("数学");
+        });
+        await h.workflow.showRoundRecovery();
+        expect(h.trace).toEqual(["pending"]);
+        expect(h.disk.learningEvents).toEqual(h.history);
+        expect(h.disk.pendingRoundCommit).toBeDefined();
+        h.plugin.app.vault.read = () => Promise.resolve(source);
+        jest.spyOn(GaokaoRoundChoiceModal, "choose").mockResolvedValueOnce("数学");
+        await h.workflow.showRoundRecovery();
+        expect(h.trace).toEqual(["pending", "schedule-数学", "event", "refresh"]);
+    });
+});

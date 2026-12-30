@@ -30,7 +30,7 @@ import {
     RoundCommitIO, RoundRecoveryChoice, RoundTarget,
 } from "src/gaokao/gaokao-manager";
 import { LearningEvent, LearningEventInput, ReviewRating } from "src/gaokao/learning-event";
-import { RoundCompletionInput, sameRoundData } from "src/gaokao/review-flow";
+import { reviewBody, RoundCompletionInput, sameRoundData } from "src/gaokao/review-flow";
 import { GaokaoSubject } from "src/gaokao/schema";
 import { t } from "src/lang/helpers";
 import SRPlugin from "src/main";
@@ -328,7 +328,7 @@ export class DataManager {
     }
 
     /** Rebuild the existing identity registry from persistent frontmatter, not stale metadata. */
-    async resolveRoundTarget(entityId: string): Promise<RoundTarget> {
+    async resolveRoundTarget(entityId: string, includeBody = false): Promise<RoundTarget> {
         if (!this.isOsrCoreLoaded() || this.syncLock) throw new Error("原调度器尚未就绪或正在刷新。");
         const files = this.plugin.app.vault.getMarkdownFiles();
         const sources = [];
@@ -339,10 +339,14 @@ export class DataManager {
         this.gaokaoManager.rebuildIndex(sources);
         const resolved = this.resolveGaokaoEntity(entityId);
         if (!resolved || this.getGaokaoIdPaths(entityId).length !== 1) throw new Error("gaokao_id 当前不唯一或无效。");
-        return await this.readSelectedTarget(entityId, resolved.path, resolved.entity.subject);
+        return await this.readSelectedTarget(entityId, resolved.path, resolved.entity.subject, includeBody);
     }
 
-    private async readSelectedTarget(entityId: string, path: string, subject: string): Promise<RoundTarget> {
+    private async materialBody(file: TFile, text?: string): Promise<string> {
+        return reviewBody(text ?? await this.plugin.app.vault.read(file));
+    }
+
+    private async readSelectedTarget(entityId: string, path: string, subject: string, includeBody = true): Promise<RoundTarget> {
         const file = this.plugin.app.vault.getAbstractFileByPath(path);
         if (!(file instanceof TFile)) throw new Error("目标文件不可用。");
         const metadata = await this.createSRNoteTFile(file).readPersistentMetadata();
@@ -350,7 +354,8 @@ export class DataManager {
         if (!subject || file.path !== path || metadata.frontmatter.subject !== subject) {
             throw new Error("目标路径或学科在核对期间改变。");
         }
-        return { entityId, path, subject, schedule: readRoundScheduleFrontmatter(metadata.frontmatter) };
+        return { entityId, path, subject, schedule: readRoundScheduleFrontmatter(metadata.frontmatter),
+            ...(includeBody && { body: await this.materialBody(file, metadata.text) }) };
     }
 
     private assertRoundEligibility(file: TFile, entityId: string, frontmatter: Record<string, unknown>, tags: string[]): void {
@@ -370,7 +375,7 @@ export class DataManager {
 
     private roundIO(): RoundCommitIO {
         return {
-            readTarget: async (id) => await this.resolveRoundTarget(id),
+            readTarget: async (id) => await this.resolveRoundTarget(id, true),
             checkAction: async (target, input) => {
                 if (!this.roundActionValidator) throw new Error("行动校验入口尚未就绪。");
                 await this.roundActionValidator(target, input);
@@ -379,13 +384,16 @@ export class DataManager {
                 target.path, scheduleFromReceipt(target.schedule), response,
             )),
             readSelected: async (entityId, path, subject) => await this.readSelectedTarget(entityId, path, subject),
-            writeSchedule: async (pending, subject) => {
+            writeSchedule: async (pending, subject, body) => {
                 const { entity_id: entityId, source_path: path } = pending.event;
                 if (!subject || !path) throw new Error("待核记录的学科或目标未确认。");
                 const file = this.plugin.app.vault.getAbstractFileByPath(path);
                 if (!(file instanceof TFile) || !pending.event.schedule_after) throw new Error("排期目标不可用。");
+                const checkNote = this.watchNote(path);
                 const srFile = this.createSRNoteTFile(file);
                 const metadata = await srFile.readPersistentMetadata();
+                if (body !== undefined && await this.materialBody(file, metadata.text) !== body)
+                    throw new StaleReviewError("核对后的题面已改变，未写入排期。");
                 if (file.path !== path || metadata.frontmatter.subject !== subject ||
                     metadata.frontmatter.gaokao_id !== entityId ||
                     !sameRoundData(readRoundScheduleFrontmatter(metadata.frontmatter), pending.schedule_before)) {
@@ -394,6 +402,7 @@ export class DataManager {
                 const beforeIdentity = { ...metadata.frontmatter };
                 for (const key of ["sr-due", "sr-interval", "sr-ease"]) delete beforeIdentity[key];
                 await srFile.compareAndSetRoundSchedule(entityId, pending.schedule_before, pending.event.schedule_after, (frontmatter) => {
+                    checkNote();
                     const currentIdentity = { ...frontmatter };
                     for (const key of ["sr-due", "sr-interval", "sr-ease"]) delete currentIdentity[key];
                     if (file.path !== path || frontmatter.subject !== subject || !sameRoundData(beforeIdentity, currentIdentity)) {
